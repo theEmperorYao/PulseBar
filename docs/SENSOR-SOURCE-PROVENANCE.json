@@ -1,0 +1,12 @@
+{
+  "repo": "https://github.com/exelban/stats",
+  "commit": "d3677f1abfeaf809d52c70f31d337f8161b9eaa1",
+  "committed": "2026-12-11T19:22:48Z",
+  "blobs": {
+    "LICENSE": "8d52fad8031dcc174be72b302f6e3bebf74eb58b",
+    "SMC/smc.swift": "dc9b81b836ea80c0a59afc0f013a6d49e90a39e9",
+    "Modules/Sensors/readers.swift": "30510c7298019c966ce86150db4f5fa5a24e6a9f",
+    "Modules/Sensors/reader.m": "7d72aaaf0662ad7897b9ae8d189e410e3bd42a8d",
+    "Modules/Sensors/values.swift": "1ece9ac6f5925ddd48f3f09f3aa4762a0f519590"
+  }
+}

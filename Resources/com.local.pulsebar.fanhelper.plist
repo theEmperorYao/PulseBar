@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>Label</key><string>com.local.pulsebar.fanhelper</string>
+    <key>BundleProgram</key><string>Contents/Library/HelperTools/PulseBarFanHelper</string>
+    <key>MachServices</key><dict><key>com.local.pulsebar.fanhelper</key><true/></dict>
+    <key>AssociatedBundleIdentifiers</key><array><string>com.local.pulsebar</string></array>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>ProcessType</key><string>Background</string>
+</dict></plist>

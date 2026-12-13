@@ -1,0 +1,359 @@
+import AppKit
+import ServiceManagement
+import Foundation
+import MonitorCore
+import FanControlIPC
+
+@main
+@MainActor
+struct PulseBarMain {
+    static func main() {
+        if CommandLine.arguments.contains("--diagnostics") {
+            diagnostics()
+            return
+        }
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        let delegate = AppDelegate()
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
+    }
+
+    private static func diagnostics() {
+        struct Report: Encodable {
+            let snapshot: SystemSnapshot
+            let sensors: SensorReading
+            let processCount: Int
+            let gpu: GPUReading
+            let fanAuthorization: String
+        }
+        let system = SystemSampler()
+        let processes = ProcessSampler()
+        let sensors = SensorSampler()
+        _ = system.sample()
+        _ = processes.sample()
+        Thread.sleep(forTimeInterval: 1.05)
+        let snapshot = system.sample()
+        let count = processes.sample().count
+        let reading = sensors.sample()
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        do {
+            let data = try encoder.encode(Report(snapshot: snapshot, sensors: reading, processCount: count,
+                                                 gpu: GPUSampler().sample(), fanAuthorization: FanControlClient().authorization.rawValue))
+            FileHandle.standardOutput.write(data)
+            FileHandle.standardOutput.write(Data("\n".utf8))
+        } catch {
+            FileHandle.standardError.write(Data("PulseBar diagnostics failed: \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var store: MonitorStore!
+    private var heavyPower = false
+    private var statusItem: NSStatusItem!
+    private var coordinator: PanelCoordinator!
+    private let defaults = UserDefaults.standard
+    private let themeKey = "PulseBar.appearance"
+    private let firstRunKey = "PulseBar.hasLaunched"
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        configureApplicationMenu()
+        applyTheme(defaults.string(forKey: themeKey) ?? "dark")
+        let mode = DeveloperMode(defaults: defaults, previouslyLaunched: defaults.bool(forKey: firstRunKey))
+        store = MonitorStore(archiveURL: MetricHistory.localURL, developerMode: mode)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = statusItem.button {
+            button.image = StatusItemRenderer.image(cores: [], usage: nil, layout: statusLayout, appearance: button.effectiveAppearance)
+            button.imagePosition = .imageOnly
+            button.title = ""
+            button.target = self
+            button.action = #selector(statusClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.setAccessibilityLabel("PulseBar 系统监控")
+            button.toolTip = "PulseBar · 点击查看系统概览，右键打开菜单"
+        }
+        coordinator = PanelCoordinator(store: store, statusItem: statusItem)
+        coordinator.showMenu = { [weak self] in self?.openStatusMenu() }
+        store.onSample = { [weak self] in self?.updateStatus() }
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(waking), name: NSWorkspace.didWakeNotification, object: nil)
+        store.start()
+
+        let arguments = CommandLine.arguments
+        let firstRun = !defaults.bool(forKey: firstRunKey)
+        defaults.set(true, forKey: firstRunKey)
+        if firstRun || arguments.contains("--dev") || arguments.contains("--show") || arguments.contains("--detail") || arguments.contains("--tab") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.showLaunchDestination(arguments)
+            }
+        }
+    }
+
+    @objc private func sleeping(_ note: Notification) { store.stop() }
+    @objc private func waking(_ note: Notification) { store.resumeAfterSleep() }
+
+    func applicationWillTerminate(_ notification: Notification) { store?.stop() }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    private func showLaunchDestination(_ arguments: [String]) {
+        func value(after flag: String) -> String? {
+            guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
+            return arguments[index + 1]
+        }
+        if let tab = value(after: "--tab") {
+            switch tab {
+            case "cores": store.cpuTab = .cores
+            case "energy": store.cpuTab = .energy
+            case "gpu": store.cpuTab = .gpu
+            case "processes": store.cpuTab = .processes
+            default: store.cpuTab = .overview
+            }
+        }
+        if let dev = value(after: "--dev"), let tab = DeveloperTab(rawValue: dev), store.developerTabs.contains(tab) {
+            store.developerTab = tab
+            coordinator.showDetail(.developer, focus: true)
+        } else if let rawSection = value(after: "--detail") {
+            let section = rawSection == "sensors" ? MonitorSection.system : MonitorSection(rawValue: rawSection)
+            if section == .developer && !store.developerEnabled { coordinator.showOverview() }
+            else { coordinator.showDetail(section ?? .cpu, focus: true) }
+        } else if value(after: "--tab") != nil {
+            coordinator.showDetail(.cpu, focus: true)
+        } else {
+            coordinator.showOverview()
+        }
+    }
+
+    private func updateStatus() {
+        guard let snapshot = store.snapshot, let button = statusItem.button else { return }
+        let thermal = ProcessInfo.processInfo.thermalState
+        let warning = thermal == .serious || thermal == .critical
+        let watts = snapshot.chip.watts["Chip"]
+        heavyPower = (watts ?? 0) >= (heavyPower ? 25 : 30)
+        let powerLabel = watts.map { String(format: "芯片 %.1f W", $0) } ?? "芯片功率 —"
+        let temperature = store.sensors.cpuTemperature.map { String(format: " · %.0f°C", $0) } ?? ""
+        let totalMemory = Double(max(1, snapshot.memory.total))
+        let memoryFraction = Double(snapshot.memory.used) / totalMemory
+        let usedDisk = 1 - Double(snapshot.disk.available) / Double(max(1, snapshot.disk.total))
+        button.image = StatusItemRenderer.image(cores: snapshot.cpu.cores.map(\.usage), usage: snapshot.cpu.usage,
+                                                memoryFraction: memoryFraction,
+                                                diskAvailable: snapshot.disk.total > 0 ? snapshot.disk.available : nil,
+                                                diskUsedFraction: snapshot.disk.total > 0 ? usedDisk : nil,
+                                                downloadBytesPerSecond: snapshot.network.downloadBytesPerSecond,
+                                                uploadBytesPerSecond: snapshot.network.uploadBytesPerSecond,
+                                                layout: statusLayout, appearance: button.effectiveAppearance, thermalWarning: warning, heavyPower: heavyPower)
+        let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        button.alternateImage = dark ? button.image : StatusItemRenderer.image(cores: snapshot.cpu.cores.map(\.usage), usage: snapshot.cpu.usage,
+                                                                  memoryFraction: memoryFraction, diskAvailable: snapshot.disk.available,
+                                                         diskUsedFraction: usedDisk,
+                                                         downloadBytesPerSecond: snapshot.network.downloadBytesPerSecond,
+                                                         uploadBytesPerSecond: snapshot.network.uploadBytesPerSecond,
+                                                         layout: statusLayout, selected: true, thermalWarning: warning, heavyPower: heavyPower)
+        button.toolTip = "PulseBar\nCPU \(Format.percent(snapshot.cpu.usage, decimals: 1))\n内存 \(Format.percent(memoryFraction * 100))，\(Format.bytes(snapshot.memory.used)) / \(Format.bytes(snapshot.memory.total))\nSSD 剩余 \(Format.bytes(snapshot.disk.available))\n上传 ↑ \(Format.rate(snapshot.network.uploadBytesPerSecond))\n下载 ↓ \(Format.rate(snapshot.network.downloadBytesPerSecond))\nCPU 温度\(temperature)\n\(powerLabel) · \(Format.thermal)\n点击查看总览 · 右键打开菜单"
+        button.setAccessibilityValue("CPU \(Format.percent(snapshot.cpu.usage))，内存 \(Format.percent(memoryFraction * 100))，SSD 剩余 \(Format.bytes(snapshot.disk.available))，上传 \(Format.rate(snapshot.network.uploadBytesPerSecond))，下载 \(Format.rate(snapshot.network.downloadBytesPerSecond))")
+    }
+
+    @objc private func statusClicked(_ sender: NSStatusBarButton) {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            openStatusMenu()
+        } else {
+            coordinator.toggle()
+        }
+    }
+
+    private func openStatusMenu() {
+        guard let button = statusItem.button else { return }
+        let menu = NSMenu(title: "PulseBar")
+        let heading = NSMenuItem(title: "PulseBar", action: nil, keyEquivalent: "")
+        heading.isEnabled = false
+        menu.addItem(heading)
+        menu.addItem(.separator())
+        addItem("系统概览", action: #selector(showOverview), to: menu)
+        addItem("每核 CPU", action: #selector(showCores), to: menu)
+        addItem("芯片功耗", action: #selector(showEnergy), to: menu)
+        addItem("GPU 监控", action: #selector(showGPU), to: menu)
+        if store.developerEnabled { addItem("开发者", action: #selector(showDeveloper), to: menu) }
+        addItem("进程管理", action: #selector(showProcesses), to: menu)
+        addItem("传感器", action: #selector(showSensors), to: menu)
+        menu.addItem(.separator())
+        addDeveloperSettings(to: menu)
+        let compactItem = NSMenuItem(title: "菜单栏仅显示 CPU", action: #selector(toggleStatusLayout), keyEquivalent: "")
+        compactItem.target = self
+        compactItem.state = statusLayout == .cpu ? .on : .off
+        menu.addItem(compactItem)
+        let login = LoginAction(status: SMAppService.mainApp.status)
+        let loginItem = NSMenuItem(title: login.title, action: #selector(toggleLogin), keyEquivalent: "")
+        loginItem.target = self
+        loginItem.state = login == .disable ? .on : (login == .approve ? .mixed : .off)
+        menu.addItem(loginItem)
+        let appearanceItem = NSMenuItem(title: "外观", action: nil, keyEquivalent: "")
+        let appearance = NSMenu(title: "外观")
+        let selected = defaults.string(forKey: themeKey) ?? "dark"
+        for (title, value) in [("深色", "dark"), ("浅色", "light"), ("跟随系统", "system")] {
+            let item = NSMenuItem(title: title, action: #selector(themeSelected(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = value
+            item.state = selected == value ? .on : .off
+            appearance.addItem(item)
+        }
+        appearanceItem.submenu = appearance
+        menu.addItem(appearanceItem)
+        menu.addItem(.separator())
+        addItem("退出 PulseBar", action: #selector(quit), to: menu, key: "q")
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY - 4), in: button)
+    }
+
+    private func addItem(_ title: String, action: Selector, to menu: NSMenu, key: String = "") {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        menu.addItem(item)
+    }
+
+    private func addDeveloperSettings(to menu: NSMenu) {
+        let mode = store.developerMode
+        let master = NSMenuItem(title: "开发者模式", action: #selector(toggleDeveloperMode), keyEquivalent: "")
+        master.target = self
+        master.state = mode.enabled ? .on : .off
+        master.toolTip = "关闭后隐藏开发者入口并暂停专属采集，保留设置和记录"
+        menu.addItem(master)
+        guard mode.enabled else { return }
+
+        let settings = NSMenuItem(title: "开发者模块", action: nil, keyEquivalent: "")
+        let modules = NSMenu(title: settings.title)
+        modules.autoenablesItems = false
+        for module in DeveloperModule.allCases {
+            let item = NSMenuItem(title: module.title, action: #selector(toggleDeveloperModule(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = module.rawValue
+            item.state = mode.includes(module) ? .on : .off
+            item.isEnabled = mode.canToggle(module)
+            if !item.isEnabled { item.toolTip = "至少保留一个模块，关闭全部请取消开发者模式" }
+            modules.addItem(item)
+        }
+        settings.submenu = modules
+        menu.addItem(settings)
+    }
+
+    @objc private func toggleDeveloperMode() {
+        var mode = store.developerMode
+        mode.enabled.toggle()
+        mode.save(to: defaults)
+        store.applyDeveloperMode(mode)
+        coordinator.resizeOverview()
+    }
+
+    @objc private func toggleDeveloperModule(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let module = DeveloperModule(rawValue: raw) else { return }
+        var mode = store.developerMode
+        mode.toggle(module)
+        mode.save(to: defaults)
+        store.applyDeveloperMode(mode)
+    }
+
+    @objc private func showOverview() { coordinator.showOverview() }
+    @objc private func showCores() {
+        store.cpuTab = .cores
+        coordinator.showDetail(.cpu, focus: true)
+    }
+    @objc private func showDeveloper() { coordinator.showDetail(.developer, focus: true) }
+    @objc private func showProcesses() {
+        store.showProcesses()
+        coordinator.showDetail(.cpu, focus: true)
+    }
+    @objc private func showEnergy() {
+        store.cpuTab = .energy
+        coordinator.showDetail(.cpu, focus: true)
+    }
+    @objc private func showGPU() {
+        store.cpuTab = .gpu
+        coordinator.showDetail(.cpu, focus: true)
+    }
+    @objc private func showSensors() { coordinator.showDetail(.system, focus: true) }
+    @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        do {
+            switch LoginAction(status: service.status) {
+            case .enable: try service.register()
+            case .disable: try service.unregister()
+            case .approve: SMAppService.openSystemSettingsLoginItems(); return
+            }
+            if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        } catch {
+            if service.status == .requiresApproval {
+                SMAppService.openSystemSettingsLoginItems()
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "无法更改登录时启动设置"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "打开登录项设置")
+            alert.addButton(withTitle: "关闭")
+            if alert.runModal() == .alertFirstButtonReturn { SMAppService.openSystemSettingsLoginItems() }
+        }
+    }
+    @objc private func quit() { NSApp.terminate(nil) }
+    private var statusLayout: StatusItemRenderer.Layout {
+        StatusItemRenderer.Layout(rawValue: defaults.string(forKey: "PulseBar.statusLayout") ?? "combined") ?? .combined
+    }
+    @objc private func toggleStatusLayout() {
+        defaults.set(statusLayout == .combined ? "cpu" : "combined", forKey: "PulseBar.statusLayout")
+        updateStatus()
+    }
+
+    @objc private func themeSelected(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String else { return }
+        defaults.set(value, forKey: themeKey)
+        applyTheme(value)
+    }
+
+    private func applyTheme(_ value: String) {
+        switch value {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "system": NSApp.appearance = nil
+        default: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
+    private func configureApplicationMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "PulseBar")
+        let quit = NSMenuItem(title: "退出 PulseBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(quit)
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "编辑")
+        for (title, action, key) in [
+            ("全选", #selector(NSText.selectAll(_:)), "a"),
+            ("复制", #selector(NSText.copy(_:)), "c"),
+            ("剪切", #selector(NSText.cut(_:)), "x"),
+            ("粘贴", #selector(NSText.paste(_:)), "v")
+        ] {
+            edit.addItem(NSMenuItem(title: title, action: action, keyEquivalent: key))
+        }
+        editItem.submenu = edit
+        main.addItem(editItem)
+        NSApp.mainMenu = main
+    }
+}
+
+enum LoginAction {
+    case enable, disable, approve
+
+    init(status: SMAppService.Status) {
+        switch status {
+        case .enabled: self = .disable
+        case .requiresApproval: self = .approve
+        default: self = .enable
+        }
+    }
+
+    var title: String { self == .approve ? "登录时启动 · 前往批准…" : "登录时启动" }
+}

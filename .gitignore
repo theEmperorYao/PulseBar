@@ -1,0 +1,16 @@
+.build/
+.swiftpm/
+dist/
+.DS_Store
+*.xcuserstate
+xcuserdata/
+
+# Local captures, diagnostic logs and generated packages
+/artifacts/
+/MacmonBridge/target/
+*.dmg
+*.p12
+*.p8
+*.mobileprovision
+.env
+.env.*

@@ -1,0 +1,4 @@
+module ProcessBridge {
+    header "ProcessBridge.h"
+    export *
+}
