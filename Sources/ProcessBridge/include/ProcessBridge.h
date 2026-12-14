@@ -27,7 +27,7 @@ typedef struct {
 } PBProcessInfo;
 
 /* Caller frees the returned array with pb_free_process_ids. */
-int32_t *pb_copy_process_ids(size_t *count);
+int32_t *pb_copy_process_ids(size_t *count, int currentUserOnly);
 void pb_free_process_ids(int32_t *pids);
 typedef struct {
     uint16_t port;

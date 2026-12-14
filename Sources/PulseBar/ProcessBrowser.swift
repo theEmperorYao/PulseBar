@@ -31,7 +31,13 @@ struct ProcessBrowser<Row: View>: View {
     let row: (ProcessReading) -> Row
     @State private var heldOrder: [ProcessIdentity]?
     @State private var heldApps: [ProcessApplication]?
+    @State private var hovering = false
+    @State private var lastRank: TimeInterval = -.infinity
     @State private var grouped = false
+    private var options: SamplingOptions { store.display.options.sampling }
+    private var frozen: Bool {
+        (hovering && options.freezeOnHover) || (options.freezeSelection && store.selectedProcess != nil && !grouped)
+    }
     @State private var visible = false
     @State private var hits: Set<ProcessIdentity> = []
     @State private var scanned: UInt16?
@@ -43,8 +49,9 @@ struct ProcessBrowser<Row: View>: View {
     }
 
     private var matches: [ProcessReading] {
-        guard let scope else { return results }
-        return results.filter { ProcessApplication($0) == scope }
+        let rows = options.readableOnly ? results.filter(\.hasResourceAccess) : results
+        guard let scope else { return rows }
+        return rows.filter { ProcessApplication($0) == scope }
     }
 
     private var results: [ProcessReading] {
@@ -85,7 +92,14 @@ struct ProcessBrowser<Row: View>: View {
     var body: some View {
         let processes = matches
         let apps = grouped ? ApplicationSummary.summarize(processes, byMemory: store.sortByMemory) : []
-        VStack(spacing: 7) {
+        let hold = frozen || options.rankMode != .live
+        let now = ProcessInfo.processInfo.systemUptime
+        func reorder() {
+            heldOrder = processes.map(\.id)
+            heldApps = apps.map(\.id)
+            lastRank = now
+        }
+        return VStack(spacing: 7) {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -106,23 +120,27 @@ struct ProcessBrowser<Row: View>: View {
                 } else {
                     Text(grouped ? "应用 · 匹配成员合计" : "进程 · \(processes.count)")
                 }
+                Button(action: reorder) { Image(systemName: "arrow.clockwise") }.help("立即按当前数值重新排序")
+                if frozen { Image(systemName: "pause.fill").help("已固定排名，数值继续刷新") }
                 Spacer()
-                Text(grouped ? "成员" : "PID").frame(width: 45, alignment: .trailing)
+                if grouped || options.showPID {
+                    Text(grouped ? "成员" : "PID").frame(width: 45, alignment: .trailing)
+                }
                 Button { store.sortByMemory = false } label: { Text("CPU" + (store.sortByMemory ? "" : " ↓")) }.frame(width: 59, alignment: .trailing)
                 Button { store.sortByMemory = true } label: { Text("内存" + (store.sortByMemory ? " ↓" : "")) }.frame(width: 64, alignment: .trailing)
             }.buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).padding(.horizontal, 8).lineLimit(1)
             ScrollView {
                 LazyVStack(spacing: 1) {
                     if grouped {
-                        ForEach(stable(apps, order: heldApps)) { app in appRow(app) }
+                        ForEach(stable(apps, order: hold ? heldApps : nil)) { app in appRow(app) }
                     } else {
-                        ForEach(stable(processes, order: heldOrder)) { process in row(process) }
+                        ForEach(stable(processes, order: hold ? heldOrder : nil)) { process in row(process) }
                     }
                 }
             }
             .onHover { inside in
-                heldOrder = inside ? processes.map(\.id) : nil
-                heldApps = inside ? apps.map(\.id) : nil
+                if inside && !hold { reorder() }
+                hovering = inside
             }
             .frame(height: store.search.isEmpty ? 204 : CGFloat(min(204, max(36, 29 * (grouped ? apps.count : processes.count)))))
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.02)))
@@ -132,18 +150,32 @@ struct ProcessBrowser<Row: View>: View {
                 }
             }
         }
-        .onChange(of: store.sortByMemory) { _, _ in heldOrder = nil; heldApps = nil }
+        .onAppear {
+            if options.grouped, scope == nil, store.selectedProcess == nil, case .text = query { grouped = true }
+            reorder()
+        }
+        .onChange(of: store.snapshot?.timestamp) { _, _ in
+            guard visible else { return }
+            if options.shouldRank(last: lastRank, now: now, frozen: frozen) { reorder() }
+        }
+        .onChange(of: store.sortByMemory) { _, _ in reorder() }
+        .onChange(of: store.onlyMyProcesses) { _, _ in reorder() }
+        .onChange(of: options.rankMode) { _, _ in reorder() }
+        .onChange(of: hits) { _, _ in if heldOrder?.isEmpty != false { reorder() } }
+        .onChange(of: scope) { _, _ in reorder() }
         .onChange(of: grouped) { _, new in
+            reorder()
             if new { scope = nil; store.selectedProcessID = nil; store.actionMessage = nil }
         }
         .onChange(of: store.search) { _, _ in
             scope = nil
+            reorder()
             if case .port = query { grouped = false }
             store.selectedProcessID = nil
             store.actionMessage = nil
         }
         .onChange(of: visible) { _, new in
-            if !new { heldOrder = nil; heldApps = nil }
+            if new { reorder() } else { heldOrder = nil; heldApps = nil; hovering = false }
         }
         .background(TrafficWindow(visible: $visible))
         .task(id: port) {

@@ -194,6 +194,18 @@ public final class MetricHistory {
             values["up"] = s.network.uploadBytesPerSecond
         }
         if s.disk.total > 0 { values["disk"] = Double(s.disk.available) / gb }
+        for volume in s.storage.volumes {
+            guard let key = volume.historyKey else { continue }
+            if key != "disk" { values[key] = Double(volume.available) / gb }
+            guard let physicalID = volume.physicalID,
+                  let rates = s.storage.drives.first(where: { $0.id == physicalID })?.rates else { continue }
+            // Same device may back several volumes. These are explicitly whole-drive
+            // readings; do not sum them to build the cross-device totals below.
+            values[key + ".read"] = rates.readBytes
+            values[key + ".write"] = rates.writtenBytes
+            values[key + ".reads"] = rates.reads
+            values[key + ".writes"] = rates.writes
+        }
         let rates = s.storage.drives.compactMap(\.rates)
         if !rates.isEmpty {
             values["read"] = rates.reduce(0) { $0 + $1.readBytes }

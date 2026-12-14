@@ -4,7 +4,6 @@ import MonitorCore
 
 struct DetailView: View {
     @ObservedObject var store: MonitorStore
-    @StateObject private var networkModel = NetworkPanelModel()
     var enter: (Bool) -> Void
     var close: () -> Void
     var action: (ProcessAction, ProcessReading) -> Void
@@ -44,7 +43,7 @@ struct DetailView: View {
                         switch store.activeSection {
                         case .cpu: CPUDetailView(store: store, action: action)
                         case .memory: memory
-                        case .network: NetworkPanel(store: store, model: networkModel)
+                        case .network: NetworkPanel(store: store, model: store.networkModel)
                         case .disk: disk
                         case .system: sensors
                         case .battery: battery
@@ -59,13 +58,16 @@ struct DetailView: View {
               .onChange(of: store.activeSection) { _, _ in proxy.scrollTo("detail-top", anchor: .top) }
               .onChange(of: store.developerTab) { _, _ in proxy.scrollTo("detail-top", anchor: .top) }
               .onChange(of: store.networkTab) { _, _ in proxy.scrollTo("detail-top", anchor: .top) }
+              .onChange(of: store.hoveredVolumeID) { _, _ in
+                  if store.activeSection == .disk { proxy.scrollTo("detail-top", anchor: .top) }
+              }
               .onChange(of: store.cpuTab) { _, _ in proxy.scrollTo("detail-top", anchor: .top) }
             }
             HStack(spacing: 5) {
                 Circle().fill(.green).frame(width: 4, height: 4)
                 Text(store.isPinned ? "已固定 · 悬停仍可切换模块" : "悬停查看 · 点击图钉固定")
                 Spacer()
-                Text(store.activeSection == .developer ? "按需采集" : "1 秒刷新")
+                Text(store.activeSection == .developer ? "按需采集" : "\(store.display.seconds) 秒刷新")
             }.font(.system(size: 9)).foregroundStyle(.tertiary).padding(.horizontal, 14).padding(.vertical, 8)
         }
         .transaction { transaction in
@@ -80,7 +82,7 @@ struct DetailView: View {
         case .cpu: return "\(store.snapshot?.cpu.cores.count ?? 0) 个逻辑核心 · \(topology(store.snapshot?.cpu ?? .empty))"
         case .memory: return "物理内存与内存压力"
         case .network: return "主网络接口 · 出口与收发记录"
-        case .disk: return "数据卷 · 物理盘活动与健康"
+        case .disk: return store.inspectedVolume.map { "\($0.location) · \($0.fileSystem.uppercased()) · \($0.device ?? "共享卷")" } ?? "可用空间与活动"
         case .system: return "温度 · 风扇 · 功耗"
         case .developer: return "本地开发环境 · 资源与诊断"
         case .battery: return "电池与供电状态"
@@ -93,7 +95,7 @@ struct DetailView: View {
                 StatPair(label: "已使用", value: Format.bytes(m.used), color: Palette.memory)
                 StatPair(label: "物理内存", value: Format.bytes(m.total))
             }
-            MemoryComposition(memory: m)
+            if store.style.composition { MemoryComposition(memory: m) }
             HistoryChart(store: store, choices: [
                 .init("memory", "已用内存", unit: " GiB"), .init("wired", "有线内存", unit: " GiB"),
                 .init("compressed", "已压缩", unit: " GiB"), .init("swap", "交换空间", unit: " GiB")
@@ -140,39 +142,24 @@ struct DetailView: View {
     }
 
     @ViewBuilder private var disk: some View {
-        if let d = store.snapshot?.disk {
-            HStack {
-                StatPair(label: "已使用", value: Format.bytes(d.total - min(d.total, d.available)))
-                StatPair(label: "可用", value: Format.bytes(d.available), color: Palette.network)
-            }
-            CapacityBar(fraction: 1 - Double(d.available) / Double(max(1, d.total)), color: Palette.cpu).padding(.vertical, 7)
-            HistoryChart(store: store, choices: [
-                .init("read", "物理盘读", unit: "B/s", secondary: "write", other: "写"),
-                .init("reads", "读 IOPS", unit: " IOPS", secondary: "writes", other: "写"),
-                .init("disk", "可用容量", unit: " GiB")
-            ], color: Palette.network)
-            KeyValueRow(label: "总容量", value: Format.bytes(d.total))
-            KeyValueRow(label: "使用比例", value: Format.percent((1 - Double(d.available) / Double(max(1, d.total))) * 100, decimals: 1))
-            SectionRule()
-            Text("容量来自本机数据卷。APFS 共享空间、可清理内容与 Finder 的显示口径可能不同。")
-                .font(.system(size: 11)).foregroundStyle(.secondary)
-            if let snapshot = store.snapshot { StorageMetricsView(metrics: snapshot.storage) }
-            Button("在 Finder 中打开个人文件夹 ↗") { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser) }
-                .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Palette.cpu)
+        if let snapshot = store.snapshot, let volume = store.inspectedVolume {
+            StorageMetricsView(store: store, volume: volume, metrics: snapshot.storage)
+        } else {
+            Text("暂时没有可显示的卷").foregroundStyle(.secondary)
         }
     }
 
     private var sensorCharts: [ChartMetric] {
         let values = store.sensors.fans + store.sensors.electrical + store.sensors.temperatures
-        return [ChartMetric("temperature", "CPU 均温", unit: "°C")] + values.map {
-            ChartMetric("sensor." + $0.id, $0.name, unit: " " + $0.unit)
+        return [ChartMetric("temperature", "CPU 均温", unit: "°C")] + values.filter { !store.style.hiddenSensors.contains($0.id) }.map {
+            ChartMetric("sensor." + $0.id, store.style.sensorName($0), unit: " " + $0.unit)
         }
     }
 
     private var sensors: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                StatPair(label: "CPU 传感器均值", value: store.sensors.cpuTemperature.map { String(format: "%.1f°C", $0) } ?? "—", color: .orange)
+                StatPair(label: "CPU 传感器均值", value: store.sensors.cpuTemperature.map(store.style.temperature) ?? "—", color: .orange)
                 StatPair(label: "系统热状态", value: Format.thermal)
             }
             HistoryChart(store: store, choices: sensorCharts, color: .orange)
@@ -197,16 +184,16 @@ struct DetailView: View {
                 ChipPowerView(metrics: snapshot.chip, electrical: store.sensors.electrical)
             }
             ForEach(["CPU", "GPU", "内存", "电池", "机身"], id: \.self) { category in
-                let readings = store.sensors.temperatures.filter { $0.category == category }
+                let readings = store.sensors.temperatures.filter { $0.category == category && !store.style.hiddenSensors.contains($0.id) }
                 if !readings.isEmpty {
                     SectionRule()
                     DetailLabel(text: category + " 温度")
                     ForEach(readings) { sensor in
                         HStack {
-                            Text(sensor.name).font(.system(size: 11))
+                            Text(store.style.sensorName(sensor)).font(.system(size: 11))
                             Text(sensor.id).font(.system(size: 9, design: .monospaced)).foregroundStyle(.tertiary)
                             Spacer()
-                            Text(String(format: "%.1f°C", sensor.value)).font(.system(size: 12, design: .rounded)).monospacedDigit()
+                            Text(store.style.temperature(sensor.value)).font(.system(size: 12, design: .rounded)).monospacedDigit()
                         }
                     }
                 }
@@ -233,6 +220,6 @@ struct DetailView: View {
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.battery") { NSWorkspace.shared.open(url) }
             }.buttonStyle(.plain).foregroundStyle(Palette.cpu).font(.system(size: 11))
         } else { Text("这台 Mac 没有可读取的内置电池。").font(.system(size: 12)).foregroundStyle(.secondary) }
-        if let snapshot = store.snapshot { PowerMetricsView(metrics: snapshot.power) }
+        if let snapshot = store.snapshot { PowerMetricsView(metrics: snapshot.power, peripherals: store.style.peripherals) }
     }
 }

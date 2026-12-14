@@ -3,6 +3,7 @@ import MonitorCore
 
 struct PowerMetricsView: View {
     let metrics: PowerMetrics
+    var peripherals = true
 
     var body: some View {
         if metrics.systemWatts != nil || metrics.inputWatts != nil || metrics.adapterWatts != nil {
@@ -36,7 +37,7 @@ struct PowerMetricsView: View {
             if let design = metrics.designMAh { KeyValueRow(label: "设计容量", value: "\(design) mAh") }
             electrical("电池", volts: metrics.batteryVolts, amps: metrics.batteryAmps)
         }
-        if !metrics.peripherals.isEmpty {
+        if peripherals && !metrics.peripherals.isEmpty {
             SectionRule()
             DetailLabel(text: "外设电量")
             ForEach(metrics.peripherals.indices, id: \.self) { index in

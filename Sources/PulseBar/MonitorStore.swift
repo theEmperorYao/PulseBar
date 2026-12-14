@@ -25,6 +25,8 @@ import FanControlIPC
         var cpuHistory: [Double] = []
         var systemHistory: [Double] = []
         var memoryHistory: [Double] = []
+        var menuTemperatures: [Double] = []
+        var menuDown: [Double] = []
         var downloadHistory: [Double] = []
         var uploadHistory: [Double] = []
         var coreHistories: [Int: [Double]] = [:]
@@ -37,12 +39,38 @@ import FanControlIPC
         self.developerMode = developerMode
         self.developerTab = developerMode.tabs.first ?? .ports
     }
+    @Published var hoveredVolumeID: String?
+    @Published var overviewOverflows = false
     @Published var networkTab: NetworkTab = .overview
     @Published private(set) var developerMode: DeveloperMode
     var developerEnabled: Bool { developerMode.enabled }
     var developerTabs: [DeveloperTab] { developerMode.tabs }
+    @Published var display = DisplayPreferences() {
+        didSet {
+            if !visibleSections.contains(activeSection) { activeSection = visibleSections.first ?? .cpu }
+            if display.options.sampling != oldValue.options.sampling { updatePolicy() }
+            if style.historySeconds != oldValue.options.historySeconds {
+                historyRange = HistoryRange(rawValue: style.historySeconds) ?? .live
+            }
+            if style.interface != oldValue.options.interface {
+                telemetry.menuDown.removeAll()
+            }
+            if style.sensor != oldValue.options.sensor { telemetry.menuTemperatures.removeAll() }
+            refreshTick = 0
+        }
+    }
+    lazy var networkModel = NetworkPanelModel()
+    var settingsVisible = false { didSet { updatePolicy() } }
+
+    func releaseProcessLists() {
+        guard panelState == .hidden, !settingsVisible else { return }
+        telemetry.processes = []
+        telemetry.processesByMemory = []
+        telemetry.energy = [:]
+    }
+    private var refreshTick = 0
     var visibleSections: [MonitorSection] {
-        developerEnabled ? MonitorSection.allCases : MonitorSection.allCases.filter { $0 != .developer }
+        style.order.filter { $0 == .developer ? developerEnabled : display.panel.contains($0) }
     }
 
     func applyDeveloperMode(_ mode: DeveloperMode) {
@@ -50,7 +78,7 @@ import FanControlIPC
         dockerPoll?.cancel()
         dockerPoll = nil
         developerMode = mode
-        if !mode.enabled && activeSection == .developer { activeSection = .cpu }
+        if !mode.enabled && activeSection == .developer { activeSection = visibleSections.first ?? .cpu }
         if !mode.includes(.history) { replayTarget = nil }
         if let fallback = mode.tabs.first, !mode.tabs.contains(developerTab) { developerTab = fallback }
         if timer != nil { configureDeveloperSampling() }
@@ -147,6 +175,8 @@ import FanControlIPC
     var processes: [ProcessReading] { telemetry.processes }
     var gpuHistory: [Double] { telemetry.gpuHistory }
     var temperatureHistory: [Double] { telemetry.temperatureHistory }
+    var menuTemperatures: [Double] { style.sensor.isEmpty ? temperatureHistory : telemetry.menuTemperatures }
+    var menuDown: [Double] { style.interface.isEmpty ? downloadHistory : telemetry.menuDown }
     var cpuHistory: [Double] { telemetry.cpuHistory }
     var systemHistory: [Double] { telemetry.systemHistory }
     var memoryHistory: [Double] { telemetry.memoryHistory }
@@ -161,6 +191,7 @@ import FanControlIPC
     private let queue = DispatchQueue(label: "com.local.pulsebar.sampling", qos: .utility)
     private var timer: DispatchSourceTimer?
     private let worker = SamplingWorker()
+    private let resourceRules = ResourceRules()
     var panelState = PanelState.hidden {
         didSet {
             updatePolicy()
@@ -169,11 +200,12 @@ import FanControlIPC
     }
 
     private func updatePolicy() {
-        let policy = SamplingPolicy(panel: panelState, section: activeSection, tab: cpuTab)
+        let policy = SamplingPolicy(panel: panelState, section: activeSection, tab: cpuTab, settingsVisible: settingsVisible, options: display.options.sampling)
         queue.async { [worker] in worker.policy = policy }
     }
 
     func stop() {
+        resourceRules.reset()
         signalObserver = nil
         dockerPoll?.cancel()
         timer?.cancel()
@@ -181,6 +213,7 @@ import FanControlIPC
         queue.sync { worker.archive?.savePending() }
     }
 
+    var onVolumesChanged: (() -> Void)?
     var onSample: (() -> Void)?
 
     var selectedProcess: ProcessReading? { processes.first { $0.identity == selectedProcessID } }
@@ -203,13 +236,14 @@ import FanControlIPC
 
     func start() {
         guard timer == nil else { return }
+        updatePolicy()
         let source = DispatchSource.makeTimerSource(queue: queue)
         source.schedule(deadline: .now(), repeating: 1, leeway: .milliseconds(100))
         let url = archiveURL
         configureDeveloperSampling()
         source.setEventHandler { [weak self, worker] in
             if worker.archive == nil { worker.archive = MetricHistory(url: url, onDemand: true) }
-            let frame = worker.sample()
+            let frame = autoreleasepool { worker.sample() }
             Task { @MainActor [weak self] in self?.accept(frame) }
         }
         timer = source
@@ -222,14 +256,14 @@ import FanControlIPC
         next.history = frame.history
         next.feed = frame.feed
         next.snapshot = value
-        if let batch = frame.processes {
+        if let batch = frame.processes, panelState != .hidden || settingsVisible {
             next.energy = batch.energy
             next.powerLeaders.update(batch.powerLeaders)
             next.gpuLeaders.update(batch.gpuLeaders)
             next.processes = batch.all
             next.processesByMemory = batch.byMemory
-            next.cpuLeaders.update(Array(batch.all.lazy.filter(\.hasResourceAccess).prefix(4)))
-            next.memoryLeaders.update(Array(batch.byMemory.lazy.filter(\.hasResourceAccess).prefix(6)))
+            next.cpuLeaders.refresh(batch.all, options: style.sampling, memory: false)
+            next.memoryLeaders.refresh(batch.byMemory, options: style.sampling, memory: true)
         }
         next.sensors = sensors
         next.gpu = gpu
@@ -250,10 +284,18 @@ import FanControlIPC
             append(Double(selected.residentBytes), to: &next.selectedMemoryHistory)
         }
         if selectedCore == nil { selectedCore = value.cpu.cores.first?.id }
-        if panelState != .hidden { objectWillChange.send() }
+        let refresh = refreshTick == 0
+        refreshTick = (refreshTick + 1) % display.seconds
+        if refresh && (panelState != .hidden || settingsVisible) { objectWillChange.send() }
+        let changed = telemetry.snapshot?.storage.volumes.map(\.id) != value.storage.volumes.map(\.id)
         telemetry = next
+        if changed { onVolumesChanged?() }
+        if !style.sensor.isEmpty, let c = primaryTemperature { append(c, to: &telemetry.menuTemperatures) }
+        if !style.interface.isEmpty, let down = overviewSpeeds.down { append(down, to: &telemetry.menuDown) }
+        if let id = hoveredVolumeID, !shownVolumes.contains(where: { $0.id == id }) { hoveredVolumeID = nil }
+        resourceRules.update(self)
         checkDockerIfNeeded()
-        onSample?()
+        if refresh { onSample?() }
     }
 
     func selectProcess(_ process: ProcessReading) {

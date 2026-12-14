@@ -34,7 +34,7 @@ struct ProcessTraffic {
         return counts
     }
 
-    mutating func consume(_ counts: [Int32: Bytes], processes: [ProcessReading], at now: TimeInterval) -> [Row] {
+    mutating func consume(_ counts: [Int32: Bytes], processes: [ProcessReading], at now: TimeInterval, limit: Int = 6, minimum: Int = 0) -> [Row] {
         let duration = now - (timestamp ?? now)
         var next: [ProcessIdentity: Bytes] = [:]
         var rows: [Row] = []
@@ -45,13 +45,13 @@ struct ProcessTraffic {
                   value.received >= last.received, value.sent >= last.sent else { continue }
             let down = Double(value.received - last.received) / duration
             let up = Double(value.sent - last.sent) / duration
-            if down + up > 0, (down + up).isFinite {
+            if down + up > 0, down + up >= Double(minimum) * 1000, (down + up).isFinite {
                 rows.append(Row(process: process, download: down, upload: up))
             }
         }
         previous = next
         timestamp = now
-        return Array(rows.sorted { $0.download + $0.upload > $1.download + $1.upload }.prefix(6))
+        return Array(rows.sorted { $0.download + $0.upload > $1.download + $1.upload }.prefix(limit))
     }
 
     // One bounded snapshot, no DNS lookup, sockets or persistent subprocess.
@@ -127,9 +127,12 @@ struct ProcessTrafficView: View {
     @State private var visible = false
     @State private var slots = StableSlots<ProcessTraffic.Row>(count: 6)
     @State private var message = "正在采样…"
+    @State private var hovering = false
 
     var body: some View {
-        TrafficTable(slots: slots, message: message)
+        let count = store.display.options.sampling.trafficCount
+        TrafficTable(slots: count == slots.items.count ? slots : .init(count: count), message: message)
+        .onHover { hovering = $0 }
         .background(TrafficWindow(visible: $visible))
         .task(id: visible) {
             guard visible else { return }
@@ -151,10 +154,20 @@ struct ProcessTrafficView: View {
                         try await Task.sleep(for: .seconds(5))
                         continue
                     }
-                    slots.update(delta.consume(counts, processes: store.processes, at: ProcessInfo.processInfo.systemUptime))
+                    let options = store.display.options.sampling
+                    if slots.items.count != options.trafficCount { slots = .init(count: options.trafficCount) }
+                    let freeze = hovering && options.freezeOnHover && slots.items.contains { $0 != nil }
+                    let rows = delta.consume(counts, processes: store.processes, at: ProcessInfo.processInfo.systemUptime,
+                                             limit: freeze ? counts.count : options.trafficCount, minimum: options.trafficMinimum)
+                    if freeze {
+                        slots.refreshExisting(rows)
+                    } else {
+                        slots.update(rows)
+                    }
                     message = initialized ? "本次采样无活跃进程" : "正在采样…"
                     initialized = true
-                    try await Task.sleep(for: .seconds(2))
+                    let timing = options.effective(onBattery: store.snapshot?.battery?.onACPower == false)
+                    try await Task.sleep(for: .seconds(timing.traffic))
                 }
             } catch { /* SwiftUI cancelled sampling on navigation or panel dismissal. */ }
         }
@@ -167,7 +180,7 @@ struct TrafficTable: View {
 
     var body: some View {
         VStack(spacing: 7) {
-            DetailLabel(text: "进程流量", trailing: "按收发总量选取前 6 项")
+            DetailLabel(text: "进程流量", trailing: "按收发总量选取前 \(slots.items.count) 项")
             VStack(spacing: 4) {
                 ForEach(slots.items.indices, id: \.self) { index in
                     Group {

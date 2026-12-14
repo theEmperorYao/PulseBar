@@ -59,7 +59,13 @@ struct CPUDetailView: View {
                 Button("查看每核 →") { store.cpuTab = .cores }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(Palette.cpu)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 5), spacing: 7) {
-                ForEach(cpu.cores) { core in
+                ForEach(cpu.cores.filter { core in
+                    switch store.style.coreFilter {
+                    case "性能核": return core.kind == .performance
+                    case "能效核": return core.kind == .efficiency
+                    default: return true
+                    }
+                }) { core in
                     Button {
                         store.selectedCore = core.id
                         store.cpuTab = .cores
@@ -67,7 +73,7 @@ struct CPUDetailView: View {
                         VStack(alignment: .leading, spacing: 7) {
                             Text(coreLabel(core)).font(.system(size: 9)).foregroundStyle(.secondary)
                             Text(Format.percent(core.usage)).font(.system(size: 15, weight: .medium, design: .rounded)).monospacedDigit()
-                            CapacityBar(fraction: core.usage / 100, color: Palette.cpu)
+                            CapacityBar(fraction: core.usage / 100, color: store.style.coreColors && core.kind == .efficiency ? Palette.network : Palette.cpu)
                         }.padding(9).background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.04)))
                     }.buttonStyle(.plain)
                 }

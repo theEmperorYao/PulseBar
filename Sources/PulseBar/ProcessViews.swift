@@ -49,6 +49,7 @@ struct ProcessDetailView: View {
 
     private func processRow(_ process: ProcessReading) -> some View {
         let selected = store.selectedProcessID == process.identity
+        let showPID = store.display.options.sampling.showPID
         return HStack(spacing: 4) {
             Button { store.selectProcess(process) } label: {
                 HStack(spacing: 7) {
@@ -56,7 +57,7 @@ struct ProcessDetailView: View {
                     Text(process.name).lineLimit(1).truncationMode(.middle)
                     if !process.canTerminate { Image(systemName: "lock.fill").font(.system(size: 8)).foregroundStyle(.tertiary) }
                     Spacer(minLength: selected && process.canTerminate ? 61 : 0)
-                    Text(String(process.identity.pid)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).frame(width: 45, alignment: .trailing)
+                    if showPID { Text(String(process.identity.pid)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).frame(width: 45, alignment: .trailing) }
                     Text(process.hasResourceAccess ? Format.percent(process.cpuPercent, decimals: 1) : "—").monospacedDigit().frame(width: 59, alignment: .trailing)
                     Text(process.hasResourceAccess ? Format.bytes(process.residentBytes) : "—").monospacedDigit().frame(width: 64, alignment: .trailing)
                 }
@@ -67,7 +68,7 @@ struct ProcessDetailView: View {
 
         }
         .overlay(alignment: .trailing) {
-            if selected && process.canTerminate { InlineProcessActions(process: process, action: action).padding(.trailing, 185) }
+            if selected && process.canTerminate { InlineProcessActions(process: process, action: action).padding(.trailing, showPID ? 185 : 133) }
         }
         .padding(.horizontal, 6)
         .background(RoundedRectangle(cornerRadius: 5).fill(selected ? Palette.cpu.opacity(0.22) : Color.clear))

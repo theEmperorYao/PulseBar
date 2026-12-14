@@ -8,19 +8,26 @@ struct SamplingPolicy {
     var section: MonitorSection = .cpu
     var tab: CPUTab = .overview
 
+    var settingsVisible = false
+    var options = SamplingOptions()
+
     struct Plan {
         let memory, hardware, processes, clients, sensors, interfaces: Bool
     }
 
-    func plan(tick: Int) -> Plan {
+    func plan(tick: Int, onBattery: Bool = false) -> Plan {
+        let interval = options.isValid ? options.effective(onBattery: onBattery) : .init()
         let detail = panel == .detail
         let cpu = detail && section == .cpu
-        let clients = cpu && [.energy, .gpu, .processes].contains(tab)
-        return Plan(memory: tick % 2 == 0 || (detail && section == .memory),
-                    hardware: tick % 3 == 0 || cpu,
-                    processes: tick % 5 == 0 || clients || (cpu && tab == .overview) || (detail && section == .memory),
-                    clients: clients, sensors: tick % 3 == 0,
-                    interfaces: tick % 5 == 0 || (detail && section == .network))
+        let needsClients = cpu && [.energy, .gpu, .processes].contains(tab)
+        let boost = options.boost && !(options.saveOnBattery && onBattery)
+        let processPanel = needsClients || (cpu && tab == .overview) || (detail && section == .memory)
+        let processes = tick % interval.processes == 0 || (boost && processPanel)
+        let clients = needsClients && processes
+        return Plan(memory: tick % interval.memory == 0 || (boost && detail && section == .memory),
+                    hardware: tick % interval.hardware == 0 || (boost && cpu) || clients,
+                    processes: processes, clients: clients, sensors: tick % interval.sensors == 0,
+                    interfaces: tick % interval.interfaces == 0 || (boost && detail && section == .network))
     }
 }
 
@@ -40,6 +47,8 @@ final class SamplingWorker: @unchecked Sendable {
         recorder?.prepare(now: Int(Date().timeIntervalSince1970))
     }
 
+    private var onBattery = false
+    private var presenting = false
     private var tick = 0
     private let sampler = SystemSampler()
     private var processSampler = ProcessSampler()
@@ -69,25 +78,35 @@ final class SamplingWorker: @unchecked Sendable {
     }
 
     func sample() -> Frame {
-        let plan = policy.plan(tick: tick)
+        let plan = policy.plan(tick: tick, onBattery: onBattery)
         tick += 1
         let value = sampler.sample(memory: plan.memory, hardware: plan.hardware,
                                    clients: plan.clients, interfaces: plan.interfaces,
                                    networkVisible: policy.panel == .detail && policy.section == .network,
                                    diskVisible: policy.panel == .detail && policy.section == .disk)
+        onBattery = value.battery?.onACPower == false
         if plan.sensors { sensors = sensorSampler.sample() }
         if plan.hardware { gpu = gpuSampler.sample() }
         let history = archive?.sample(value, sensors: sensors, gpu: gpu) ?? HistoryFrame()
-        let batch = plan.processes ? collectProcesses(includeEnergy: plan.clients) : nil
-        if let batch {
-            recorder?.observe(batch.all, value: value, time: Int(value.timestamp.timeIntervalSince1970))
+        let visible = policy.panel != .hidden || policy.settingsVisible
+        let due = plan.processes || (visible && !presenting)
+        presenting = visible
+        let batch = visible && due ? collectProcesses(includeEnergy: plan.clients) : nil
+        if due, let recorder {
+            let time = Int(value.timestamp.timeIntervalSince1970)
+            if recorder.needsProcesses {
+                let rows = batch?.all ?? processSampler.sample(detailed: false, reusePaths: true, currentUserOnly: true)
+                recorder.observe(rows, value: value, time: time)
+            } else {
+                recorder.prepare(now: time)
+            }
         }
         return Frame(value: value, sensors: sensors, gpu: gpu, history: history,
                      processes: batch, feed: recorder?.feed ?? DeveloperFeed())
     }
 
     private func collectProcesses(includeEnergy: Bool) -> Processes {
-        let all = processSampler.sample(detailed: includeEnergy, reusePaths: true)
+        let all = processSampler.sample(detailed: includeEnergy, reusePaths: true, includeSelfUsage: policy.settingsVisible)
         let byMemory = all.sorted {
             $0.residentBytes == $1.residentBytes ? $0.identity.pid < $1.identity.pid : $0.residentBytes > $1.residentBytes
         }

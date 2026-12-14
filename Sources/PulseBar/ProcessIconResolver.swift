@@ -19,6 +19,7 @@ final class ProcessIconResolver {
     }
 
     private let cache = NSCache<NSString, Entry>()
+    func clear() { cache.removeAllObjects() }
     private let positiveLifetime: TimeInterval = 300
     private let negativeLifetime: TimeInterval = 15
 

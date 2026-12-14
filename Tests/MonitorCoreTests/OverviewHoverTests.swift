@@ -79,4 +79,17 @@ final class OverviewHoverTests: XCTestCase {
         XCTAssertEqual(policy.pending?.section, "sensors")
     }
 
+
+    func testDiagonalCrossingProtectsEitherSideWithoutSlowingVerticalNavigation() {
+        typealias Policy = OverviewHoverPolicy<String>
+        let start = CGPoint(x: 110, y: 90)
+        let quick = Policy.presentationDelay(detailVisible: true)
+        for edge: CGFloat in [0, 272] {
+            let dx: CGFloat = edge == 0 ? -20 : 20
+            XCTAssertGreaterThan(Policy.crossingDelay(from: start, to: CGPoint(x: 110+dx, y: 108), edge: edge), quick)
+            XCTAssertEqual(Policy.crossingDelay(from: start, to: CGPoint(x: 110-dx, y: 108), edge: edge), quick)
+            XCTAssertEqual(Policy.crossingDelay(from: start, to: CGPoint(x: 111, y: 130), edge: edge), quick)
+        }
+        XCTAssertEqual(Policy.crossingDelay(from: nil, to: start, edge: nil), Policy.presentationDelay(detailVisible: false))
+    }
 }

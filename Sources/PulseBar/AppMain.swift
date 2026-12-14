@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import ServiceManagement
 import Foundation
 import MonitorCore
@@ -52,7 +53,8 @@ struct PulseBarMain {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private var preferences: NSWindow?
     private var store: MonitorStore!
     private var heavyPower = false
     private var statusItem: NSStatusItem!
@@ -63,9 +65,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureApplicationMenu()
+        SoftwareUpdates.shared.start()
         applyTheme(defaults.string(forKey: themeKey) ?? "dark")
         let mode = DeveloperMode(defaults: defaults, previouslyLaunched: defaults.bool(forKey: firstRunKey))
         store = MonitorStore(archiveURL: MetricHistory.localURL, developerMode: mode)
+        store.display = DisplayPreferences.load(defaults)
+        if let tab = CPUTab(rawValue: store.style.cpuStart) { store.cpuTab = tab }
+        if let tab = NetworkTab(rawValue: store.style.networkStart) { store.networkTab = tab }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
             button.image = StatusItemRenderer.image(cores: [], usage: nil, layout: statusLayout, appearance: button.effectiveAppearance)
@@ -78,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.toolTip = "PulseBar · 点击查看系统概览，右键打开菜单"
         }
         coordinator = PanelCoordinator(store: store, statusItem: statusItem)
+        coordinator.showSettings = { [weak self] in self?.showSettings() }
         coordinator.showMenu = { [weak self] in self?.openStatusMenu() }
         store.onSample = { [weak self] in self?.updateStatus() }
         let workspace = NSWorkspace.shared.notificationCenter
@@ -88,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let arguments = CommandLine.arguments
         let firstRun = !defaults.bool(forKey: firstRunKey)
         defaults.set(true, forKey: firstRunKey)
+        if arguments.contains("--settings") { showSettings(); return }
         if firstRun || arguments.contains("--dev") || arguments.contains("--show") || arguments.contains("--detail") || arguments.contains("--tab") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.showLaunchDestination(arguments)
@@ -97,6 +105,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func sleeping(_ note: Notification) { store.stop() }
     @objc private func waking(_ note: Notification) { store.resumeAfterSleep() }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showSettings()
+        return true
+    }
 
     func applicationWillTerminate(_ notification: Notification) { store?.stop() }
 
@@ -132,31 +145,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatus() {
         guard let snapshot = store.snapshot, let button = statusItem.button else { return }
-        let thermal = ProcessInfo.processInfo.thermalState
-        let warning = thermal == .serious || thermal == .critical
         let watts = snapshot.chip.watts["Chip"]
         heavyPower = (watts ?? 0) >= (heavyPower ? 25 : 30)
-        let powerLabel = watts.map { String(format: "芯片 %.1f W", $0) } ?? "芯片功率 —"
-        let temperature = store.sensors.cpuTemperature.map { String(format: " · %.0f°C", $0) } ?? ""
-        let totalMemory = Double(max(1, snapshot.memory.total))
-        let memoryFraction = Double(snapshot.memory.used) / totalMemory
-        let usedDisk = 1 - Double(snapshot.disk.available) / Double(max(1, snapshot.disk.total))
-        button.image = StatusItemRenderer.image(cores: snapshot.cpu.cores.map(\.usage), usage: snapshot.cpu.usage,
-                                                memoryFraction: memoryFraction,
-                                                diskAvailable: snapshot.disk.total > 0 ? snapshot.disk.available : nil,
-                                                diskUsedFraction: snapshot.disk.total > 0 ? usedDisk : nil,
-                                                downloadBytesPerSecond: snapshot.network.downloadBytesPerSecond,
-                                                uploadBytesPerSecond: snapshot.network.uploadBytesPerSecond,
-                                                layout: statusLayout, appearance: button.effectiveAppearance, thermalWarning: warning, heavyPower: heavyPower)
+        func render(selected: Bool) -> NSImage {
+            StatusItemRenderer.render(store: store, appearance: button.effectiveAppearance, selected: selected, heavyPower: heavyPower)
+        }
+        button.image = render(selected: false)
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        button.alternateImage = dark ? button.image : StatusItemRenderer.image(cores: snapshot.cpu.cores.map(\.usage), usage: snapshot.cpu.usage,
-                                                                  memoryFraction: memoryFraction, diskAvailable: snapshot.disk.available,
-                                                         diskUsedFraction: usedDisk,
-                                                         downloadBytesPerSecond: snapshot.network.downloadBytesPerSecond,
-                                                         uploadBytesPerSecond: snapshot.network.uploadBytesPerSecond,
-                                                         layout: statusLayout, selected: true, thermalWarning: warning, heavyPower: heavyPower)
-        button.toolTip = "PulseBar\nCPU \(Format.percent(snapshot.cpu.usage, decimals: 1))\n内存 \(Format.percent(memoryFraction * 100))，\(Format.bytes(snapshot.memory.used)) / \(Format.bytes(snapshot.memory.total))\nSSD 剩余 \(Format.bytes(snapshot.disk.available))\n上传 ↑ \(Format.rate(snapshot.network.uploadBytesPerSecond))\n下载 ↓ \(Format.rate(snapshot.network.downloadBytesPerSecond))\nCPU 温度\(temperature)\n\(powerLabel) · \(Format.thermal)\n点击查看总览 · 右键打开菜单"
-        button.setAccessibilityValue("CPU \(Format.percent(snapshot.cpu.usage))，内存 \(Format.percent(memoryFraction * 100))，SSD 剩余 \(Format.bytes(snapshot.disk.available))，上传 \(Format.rate(snapshot.network.uploadBytesPerSecond))，下载 \(Format.rate(snapshot.network.downloadBytesPerSecond))")
+        button.alternateImage = dark ? button.image : render(selected: true)
+        let summary = (button.image?.accessibilityDescription ?? "").replacingOccurrences(of: "磁盘可用", with: store.diskName + "可用")
+        button.toolTip = "PulseBar\n" + summary.replacingOccurrences(of: "，", with: "\n") + "\n点击查看总览 · 右键打开菜单"
+        button.setAccessibilityValue(summary)
+    }
+
+    @objc private func checkUpdates() { SoftwareUpdates.shared.check() }
+
+    @objc private func showSettings() {
+        coordinator.hideAll()
+        if preferences == nil {
+            let view = PreferencesView(store: store, change: { [weak self] in self?.applyDisplay($0) },
+                theme: { [weak self] in self?.changeTheme($0) }, login: { [weak self] in self?.toggleLogin() },
+                developer: { [weak self] in self?.changeDeveloper($0) })
+            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+            window.title = "PulseBar 设置"
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.setContentSize(NSSize(width: 880, height: 620))
+            window.contentMinSize = NSSize(width: 780, height: 510)
+            window.setFrameAutosaveName("PulseBar.Settings")
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.center()
+            preferences = window
+        }
+        store.settingsVisible = true
+        NSApp.activate(ignoringOtherApps: true)
+        preferences?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        store.settingsVisible = false
+        preferences?.delegate = nil
+        preferences?.contentViewController = nil
+        preferences = nil
+        coordinator.scheduleUnload()
+    }
+
+    private func changeDeveloper(_ mode: DeveloperMode) {
+        mode.save(to: defaults)
+        store.applyDeveloperMode(mode)
+        coordinator.resizeOverview()
+    }
+
+    private func applyDisplay(_ value: DisplayPreferences) {
+        guard value.validProfile else { return }
+        if value.options.cpuStart != store.style.cpuStart, let tab = CPUTab(rawValue: value.options.cpuStart) { store.cpuTab = tab }
+        if value.options.networkStart != store.style.networkStart, let tab = NetworkTab(rawValue: value.options.networkStart) { store.networkTab = tab }
+        store.display = value
+        value.save(defaults)
+        coordinator.resizeOverview()
+        updateStatus()
     }
 
     @objc private func statusClicked(_ sender: NSStatusBarButton) {
@@ -175,18 +222,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(heading)
         menu.addItem(.separator())
         addItem("系统概览", action: #selector(showOverview), to: menu)
-        addItem("每核 CPU", action: #selector(showCores), to: menu)
-        addItem("芯片功耗", action: #selector(showEnergy), to: menu)
-        addItem("GPU 监控", action: #selector(showGPU), to: menu)
+        if store.visibleSections.contains(.cpu) {
+            addItem("每核 CPU", action: #selector(showCores), to: menu)
+            addItem("芯片功耗", action: #selector(showEnergy), to: menu)
+            addItem("GPU 监控", action: #selector(showGPU), to: menu)
+            addItem("进程管理", action: #selector(showProcesses), to: menu)
+        }
         if store.developerEnabled { addItem("开发者", action: #selector(showDeveloper), to: menu) }
-        addItem("进程管理", action: #selector(showProcesses), to: menu)
-        addItem("传感器", action: #selector(showSensors), to: menu)
+        if store.visibleSections.contains(.system) { addItem("传感器", action: #selector(showSensors), to: menu) }
         menu.addItem(.separator())
+        addItem("设置…", action: #selector(showSettings), to: menu, key: ",")
+        if SoftwareUpdates.shared.ready { addItem("检查更新…", action: #selector(checkUpdates), to: menu) }
         addDeveloperSettings(to: menu)
-        let compactItem = NSMenuItem(title: "菜单栏仅显示 CPU", action: #selector(toggleStatusLayout), keyEquivalent: "")
-        compactItem.target = self
-        compactItem.state = statusLayout == .cpu ? .on : .off
-        menu.addItem(compactItem)
         let login = LoginAction(status: SMAppService.mainApp.status)
         let loginItem = NSMenuItem(title: login.title, action: #selector(toggleLogin), keyEquivalent: "")
         loginItem.target = self
@@ -243,17 +290,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleDeveloperMode() {
         var mode = store.developerMode
         mode.enabled.toggle()
-        mode.save(to: defaults)
-        store.applyDeveloperMode(mode)
-        coordinator.resizeOverview()
+        changeDeveloper(mode)
     }
 
     @objc private func toggleDeveloperModule(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let module = DeveloperModule(rawValue: raw) else { return }
         var mode = store.developerMode
         mode.toggle(module)
-        mode.save(to: defaults)
-        store.applyDeveloperMode(mode)
+        changeDeveloper(mode)
     }
 
     @objc private func showOverview() { coordinator.showOverview() }
@@ -299,15 +343,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc private func quit() { NSApp.terminate(nil) }
     private var statusLayout: StatusItemRenderer.Layout {
-        StatusItemRenderer.Layout(rawValue: defaults.string(forKey: "PulseBar.statusLayout") ?? "combined") ?? .combined
-    }
-    @objc private func toggleStatusLayout() {
-        defaults.set(statusLayout == .combined ? "cpu" : "combined", forKey: "PulseBar.statusLayout")
-        updateStatus()
+        StatusItemRenderer.Layout(items: store.display.menu)
     }
 
     @objc private func themeSelected(_ sender: NSMenuItem) {
         guard let value = sender.representedObject as? String else { return }
+        changeTheme(value)
+    }
+
+    private func changeTheme(_ value: String) {
         defaults.set(value, forKey: themeKey)
         applyTheme(value)
     }
@@ -325,6 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "PulseBar")
         let quit = NSMenuItem(title: "退出 PulseBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        addItem("设置…", action: #selector(showSettings), to: appMenu, key: ",")
         appMenu.addItem(quit)
         appItem.submenu = appMenu
         main.addItem(appItem)

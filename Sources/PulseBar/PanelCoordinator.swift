@@ -33,6 +33,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
     private var overview: MonitorPanel!
     private var detail: MonitorPanel!
     private var sectionFrames: [MonitorSection: CGRect] = [:]
+    private var lastHoverPoint: CGPoint?
     private var hoverWork: DispatchWorkItem?
     private var hideWork: DispatchWorkItem?
     private var overOverview = false
@@ -45,13 +46,15 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
     private var hoverPolicy = OverviewHoverPolicy<MonitorSection>()
     private var modalInteraction: Bool { interacting || NSApp.modalWindow != nil }
     var showMenu: (() -> Void)?
+    var showSettings: (() -> Void)?
 
     init(store: MonitorStore, statusItem: NSStatusItem) {
         self.store = store; self.statusItem = statusItem
         let height = min(600, (NSScreen.main?.visibleFrame.height ?? 900) - 24)
-        overview = panel(title: "PulseBar · 系统概览", size: NSSize(width: 272, height: store.developerEnabled ? 500 : 446))
+        overview = panel(title: "PulseBar · 系统概览", size: NSSize(width: store.panelWidth, height: store.overviewHeight))
         detail = panel(title: "PulseBar · 详情", size: NSSize(width: 440, height: height))
         overview.acceptsMouseMovedEvents = true
+        store.onVolumesChanged = { [weak self] in self?.resizeOverview() }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel, .mouseMoved]) { [weak self] event in
             guard let self, !self.modalInteraction else { return event }
             if event.type == .mouseMoved {
@@ -60,6 +63,13 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
             }
             if event.type == .scrollWheel { return self.handleScroll(event) ? nil : event }
             if event.type == .keyDown {
+                if self.store.settingsVisible, event.window !== self.overview, event.window !== self.detail {
+                    if event.keyCode == 53 || (event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "w") {
+                        event.window?.performClose(nil)
+                        return nil
+                    }
+                    return event
+                }
                 if event.keyCode == 53 { self.hideAll(); return nil }
                 if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "w" { self.hideAll(); return nil }
                 if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "p" { self.store.isPinned.toggle(); return nil }
@@ -73,6 +83,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         }
     }
 
+    private var unloadWork: DispatchWorkItem?
     private var overviewLoaded = false
     private var detailLoaded = false
 
@@ -83,7 +94,8 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
                              enter: { [weak self] in self?.pointer($0, overview: true) },
                              click: { [weak self] in self?.showDetail($0, focus: true) },
                              frames: { [weak self] in self?.sectionFrames = $0 },
-                             menu: { [weak self] in self?.cancelHover(); self?.showMenu?() }), in: overview)
+                             menu: { [weak self] in self?.cancelHover(); self?.showMenu?() },
+                             settings: { [weak self] in self?.showSettings?() }), in: overview)
     }
 
     private func loadDetail() {
@@ -97,15 +109,25 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
     func toggle() { if overview.isVisible { hideAll() } else { showOverview() } }
 
     func resizeOverview() {
+        let screen = statusItem.button?.window?.screen ?? overview.screen ?? NSScreen.main
+        let available = (screen?.visibleFrame.height ?? 900) - 24
+        let size = NSSize(width: store.panelWidth, height: min(available, store.overviewHeight))
+        let overflow = store.overviewHeight > available
+        if store.overviewOverflows != overflow { store.overviewOverflows = overflow }
+        guard overview.frame.size != size else { return }
         cancelHover()
-        let height: CGFloat = store.developerEnabled ? 500 : 446
         var rect = overview.frame
-        rect.origin.y = rect.maxY - height
-        rect.size.height = height
+        rect.origin.y = rect.maxY - size.height
+        rect.size = size
+        if let screen { rect.origin.x = min(rect.origin.x, screen.visibleFrame.maxX - size.width - 12) }
         overview.setFrame(rect, display: overview.isVisible)
+        if detail.isVisible { positionDetail() }
     }
 
     func showOverview() {
+        unloadWork?.cancel()
+        unloadWork = nil
+        resizeOverview()
         if !overviewLoaded { loadOverview() }
         hideWork?.cancel()
         let screen = statusItem.button?.window?.screen ?? NSScreen.main!
@@ -147,9 +169,33 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         hoverWork?.cancel(); hideWork?.cancel()
         detail.orderOut(nil); overview.orderOut(nil)
         store.panelState = .hidden
+        store.hoveredVolumeID = nil
         store.isPinned = false
         overDetail = false; overOverview = false
+        lastHoverPoint = nil
         hoverPolicy.leave()
+        scheduleUnload()
+    }
+
+    func scheduleUnload(after delay: TimeInterval = 3) {
+        unloadWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.overview.isVisible, !self.detail.isVisible else { return }
+            self.detail.contentView = nil
+            self.overview.contentView = nil
+            self.detailLoaded = false
+            self.overviewLoaded = false
+            self.sectionFrames.removeAll()
+            ProcessIconResolver.shared.clear()
+            guard !self.store.settingsVisible else { return }
+            self.store.releaseProcessLists()
+            // Wait for AppKit's autorelease pool before returning unused pages.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4) {
+                _ = malloc_zone_pressure_relief(nil, 0)
+            }
+        }
+        unloadWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func hideUnlessPinned() { if overview.isVisible && !store.isPinned && !modalInteraction { hideAll() } }
@@ -183,6 +229,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
 
     private func cancelHover() {
         hoverWork?.cancel(); hoverWork = nil
+        lastHoverPoint = nil
         hoverPolicy.suppressUntilMovement(at: overview.isVisible ? overviewPoint() : nil)
     }
 
@@ -196,6 +243,9 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
 
     private func updateHover(at point: CGPoint) {
         hideWork?.cancel()
+        guard store.style.hover else { return }
+        let previous = lastHoverPoint
+        lastHoverPoint = point
         let ticket = hoverPolicy.update(section: section(at: point), location: point, interacting: modalInteraction)
         guard let ticket else {
             if hoverPolicy.pending == nil { hoverWork?.cancel(); hoverWork = nil }
@@ -210,11 +260,15 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         }
         if detail.isVisible && store.activeSection == ticket.section { return }
         hoverWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + OverviewHoverPolicy<MonitorSection>.presentationDelay(detailVisible: detail.isVisible), execute: work)
+        let edge: CGFloat = detail.frame.midX < overview.frame.midX ? 0 : overview.frame.width
+        let delay = OverviewHoverPolicy<MonitorSection>.crossingDelay(from: previous, to: point,
+                                                                    edge: detail.isVisible ? edge : nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func handleScroll(_ event: NSEvent) -> Bool {
         let inOverview = event.window === overview
+        if inOverview && (store.overviewOverflows || !store.style.wheel) { return false }
         let inHeader = event.window === detail && detail.frame.height - event.locationInWindow.y <= 116
         guard inOverview || inHeader else { return false }
         guard abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) else { return false }
@@ -246,6 +300,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
             let sections = store.visibleSections
             let index = sections.firstIndex(of: store.activeSection) ?? 0
             let next = sections[min(sections.count - 1, max(0, index + step))]
+            if next == .disk { store.hoveredVolumeID = nil }
             showDetail(next, focus: false)
         }
         return true
@@ -255,11 +310,11 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         let previous = isOverview ? overOverview : overDetail
         guard previous != inside else { return }
         if isOverview { overOverview = inside } else { overDetail = inside }
-        if isOverview && !inside { hoverWork?.cancel(); hoverPolicy.leave() }
+        if isOverview && !inside { lastHoverPoint = nil; hoverWork?.cancel(); hoverPolicy.leave() }
         hideWork?.cancel()
         if !inside {
             let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.overOverview, !self.overDetail, !self.store.isPinned, !self.interacting else { return }
+                guard let self, self.overview.isVisible, !self.overOverview, !self.overDetail, !self.store.isPinned, !self.interacting else { return }
                 self.detail.orderOut(nil)
                 self.store.panelState = .overview
             }

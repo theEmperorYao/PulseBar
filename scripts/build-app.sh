@@ -22,7 +22,9 @@ done
 cd -- "$PROJECT_DIR"
 xcrun --find swift >/dev/null
 "$SCRIPT_DIR/build-macmon.sh"
-swift build --configuration "$CONFIGURATION" --product PulseBar
+"$SCRIPT_DIR/prepare-sparkle.sh"
+swift build --configuration "$CONFIGURATION" --product PulseBar \
+  -Xswiftc "-F$PROJECT_DIR/.build/updater" -Xlinker -rpath -Xlinker '@executable_path/../Frameworks'
 swift build --configuration "$CONFIGURATION" --product PulseBarFanHelper
 BINARY_DIR="$(swift build --configuration "$CONFIGURATION" --show-bin-path)"
 BINARY_PATH="$BINARY_DIR/PulseBar"
@@ -44,6 +46,11 @@ cp "$PROJECT_DIR/Resources/ThirdPartyNotices.txt" "$STAGED_APP/Contents/Resource
 cp "$BINARY_DIR/PulseBarFanHelper" "$STAGED_APP/Contents/Library/HelperTools/PulseBarFanHelper"
 cp "$PROJECT_DIR/Resources/com.local.pulsebar.fanhelper.plist" "$STAGED_APP/Contents/Library/LaunchDaemons/com.local.pulsebar.fanhelper.plist"
 
+if [ "$CONFIGURATION" = release ]; then
+  # Remove DWARF paths before signing the two local executables.
+  xcrun strip -S "$STAGED_APP/Contents/MacOS/PulseBar" "$STAGED_APP/Contents/Library/HelperTools/PulseBarFanHelper"
+fi
+
 ICONSET_PATH="$STAGING_DIR/AppIcon.iconset"
 swift "$SCRIPT_DIR/generate-icon.swift" "$ICONSET_PATH"
 xcrun iconutil --convert icns "$ICONSET_PATH" --output "$STAGED_APP/Contents/Resources/AppIcon.icns"
@@ -51,9 +58,18 @@ plutil -lint "$STAGED_APP/Contents/Info.plist"
 if [ -z "${PULSEBAR_SIGN_IDENTITY:-}" ]; then
   PULSEBAR_SIGN_IDENTITY="$(security find-identity -v -p codesigning | python3 -c 'import sys,re; text=sys.stdin.read(); found=re.findall(r"([A-Fa-f0-9]{40}) \"(?:Apple Development|Developer ID Application):[^\"]+\"",text); print(found[0] if found else "-")')"
 fi
-codesign --force --sign "$PULSEBAR_SIGN_IDENTITY" --timestamp=none --options runtime --identifier com.local.pulsebar.fanhelper "$STAGED_APP/Contents/Library/HelperTools/PulseBarFanHelper"
-codesign --force --sign "$PULSEBAR_SIGN_IDENTITY" --timestamp=none --options runtime --identifier com.local.pulsebar "$STAGED_APP"
-codesign --verify --strict --verbose=1 "$STAGED_APP"
+framework="$STAGED_APP/Contents/Frameworks/Sparkle.framework"
+mkdir -p "$STAGED_APP/Contents/Frameworks"
+ditto .build/updater/Sparkle.framework "$framework"
+cp .build/updater/LICENSE "$STAGED_APP/Contents/Resources/Sparkle-LICENSE.txt"
+timestamp=--timestamp=none
+if [[ "$PULSEBAR_SIGN_IDENTITY" == "Developer ID Application:"* ]]; then timestamp=--timestamp; fi
+for part in "$framework"/Versions/B/XPCServices/*.xpc "$framework/Versions/B/Autoupdate" "$framework/Versions/B/Updater.app" "$framework"; do
+  codesign --force --sign "$PULSEBAR_SIGN_IDENTITY" "$timestamp" --options runtime --preserve-metadata=entitlements "$part"
+done
+codesign --force --sign "$PULSEBAR_SIGN_IDENTITY" "$timestamp" --options runtime --identifier com.local.pulsebar.fanhelper "$STAGED_APP/Contents/Library/HelperTools/PulseBarFanHelper"
+codesign --force --sign "$PULSEBAR_SIGN_IDENTITY" "$timestamp" --options runtime --identifier com.local.pulsebar "$STAGED_APP"
+codesign --verify --deep --strict --verbose=1 "$STAGED_APP"
 
 # Only replace this script's generated product. Never modify /Applications.
 rm -rf -- "$APP_PATH"

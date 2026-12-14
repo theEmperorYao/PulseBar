@@ -129,6 +129,7 @@ final class DeveloperRecorder {
         self.defaults = defaults
     }
     private var mode = DeveloperMode()
+    var needsProcesses: Bool { mode.includes(.alerts) || enabled }
     private var enabled: Bool { mode.includes(.history) && url != nil && defaults.bool(forKey: DevPref.recording) }
 
     func configure(_ mode: DeveloperMode) {

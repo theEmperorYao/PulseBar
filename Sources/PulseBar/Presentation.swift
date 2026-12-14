@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import MonitorCore
 
-enum MonitorSection: String, CaseIterable, Identifiable {
+enum MonitorSection: String, Codable, CaseIterable, Identifiable {
     case cpu, memory, network, disk, system, battery, developer
     var id: String { rawValue }
     var title: String {
@@ -61,6 +61,9 @@ enum Format {
         formatter.countStyle = .memory
         return formatter
     }()
+    static func capacity(_ value: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .decimal)
+    }
     static func bytes(_ value: UInt64) -> String {
         memoryFormatter.string(fromByteCount: Int64(min(value, UInt64(Int64.max))))
     }

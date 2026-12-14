@@ -22,7 +22,7 @@ public final class ProcessSampler {
     private var executables: [Int32: Executable] = [:]
     private var refresh: TimeInterval = -.infinity
 
-    public func sample(detailed: Bool = true, reusePaths: Bool = false) -> [ProcessReading] {
+    public func sample(detailed: Bool = true, reusePaths: Bool = false, currentUserOnly: Bool = false, includeSelfUsage: Bool = false) -> [ProcessReading] {
         let now = ProcessInfo.processInfo.systemUptime
         if !reusePaths || now - refresh >= 15 {
             executables.removeAll(keepingCapacity: true)
@@ -30,7 +30,7 @@ public final class ProcessSampler {
         }
         var current: [Int32: Executable] = [:]
         var count = 0
-        guard let pids = pb_copy_process_ids(&count) else { return [] }
+        guard let pids = pb_copy_process_ids(&count, currentUserOnly ? 1 : 0) else { return [] }
         defer { pb_free_process_ids(pids) }
         var next: [ProcessIdentity: PreviousCounter] = [:]
         next.reserveCapacity(count)
@@ -44,7 +44,7 @@ public final class ProcessSampler {
             var info = PBProcessInfo()
             let cached = executables[pid]
             guard pb_sample_process(pid, &info, cached?.identity.startTime ?? 0, cached?.identity.uid ?? 0,
-                                    cached?.name, cached?.path, detailed ? 1 : 0) != 0 else { continue }
+                                    cached?.name, cached?.path, detailed || (includeSelfUsage && pid == getpid()) ? 1 : 0) != 0 else { continue }
             let identity = ProcessIdentity(pid: info.pid, startTime: info.start_time_us, uid: info.uid)
             let sampledAt = DispatchTime.now().uptimeNanoseconds
             let hasCounters = info.has_task_info != 0
@@ -86,11 +86,12 @@ public final class ProcessSampler {
         }
         executables = current
         previous = next
-        return readings.sorted {
+        readings.sort {
             if $0.cpuPercent != $1.cpuPercent { return $0.cpuPercent > $1.cpuPercent }
             if $0.residentBytes != $1.residentBytes { return $0.residentBytes > $1.residentBytes }
             return $0.identity.pid < $1.identity.pid
         }
+        return readings
     }
 
     static func cpuPercentage(current: UInt64, previous: UInt64, now: UInt64,

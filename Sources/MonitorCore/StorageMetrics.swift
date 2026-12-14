@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import DiskArbitration
 import IOKit
 
 public struct StorageMetrics: Codable, Sendable {
@@ -10,6 +11,18 @@ public struct StorageMetrics: Codable, Sendable {
 
 public struct MountedVolume: Codable, Sendable, Identifiable {
     public let id: String
+    public let uuid: String?
+    public let internalDevice: Bool?
+    public let device: String?
+    public let physicalID: UInt64?
+    // Never persist a user-provided mount path as a metric key.
+    public var historyKey: String? {
+        if id == "/" { return "disk" }
+        guard local, let uuid, let parsed = UUID(uuidString: uuid) else { return nil }
+        return "volume." + parsed.uuidString
+    }
+    public var key: String { id == "/" ? "/" : uuid ?? id }
+    public var name: String { id == "/" ? "启动盘" : String(id.dropFirst("/Volumes/".count)) }
     public let fileSystem: String
     public let local: Bool
     public let total, available: UInt64
@@ -145,7 +158,7 @@ public final class StorageSampler {
         } else {
             drives = drivers.compactMap { read($0, now: now) }
         }
-        if refreshVolumes || discover { volumes = Self.mounts() }
+        if refreshVolumes || discover { volumes = mounts(rediscover: discover) }
         var iterator: io_iterator_t = 0
         if discover && IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOBlockStorageDriver"), &iterator) == KERN_SUCCESS {
             defer { IOObjectRelease(iterator) }
@@ -182,7 +195,7 @@ public final class StorageSampler {
         let capable = nvme || property(parent, "SMART Capable") as? Bool == true
         let internalDevice = connection["Physical Interconnect Location"] as? String == "Internal"
         let descriptor = Device(id: id, device: device, name: details?["Product Name"] as? String ?? bus,
-                                healthSupported: capable && internalDevice, nvme: nvme)
+                                healthSupported: capable && (internalDevice || nvme), nvme: nvme)
         guard let drive = statistics(driver, device: descriptor, now: now) else { return nil }
         if internalDevice { devices[driver] = descriptor }
         return drive
@@ -201,8 +214,56 @@ public final class StorageSampler {
                             health: d.healthSupported ? health.read(id: d.id, device: d.device, nvme: d.nvme, now: now) : nil)
     }
 
+    private struct VolumeInfo {
+        let uuid: String?
+        let internalDevice: Bool?
+        let image: Bool
+        let physicalID: UInt64?
+    }
+    private lazy var session = DASessionCreate(nil)
+    private var metadata: [String: VolumeInfo] = [:]
+
+    // APFS containers expose virtual whole media. Match only a child of the
+    // physical IOBlockStorageDriver, using the same registry identity as read().
+    private func physicalID(_ disk: DADisk) -> UInt64? {
+        var node = DADiskCopyIOMedia(disk)
+        while node != 0 {
+            var parent: io_registry_entry_t = 0
+            guard IORegistryEntryGetParentEntry(node, kIOServicePlane, &parent) == KERN_SUCCESS else {
+                IOObjectRelease(node)
+                return nil
+            }
+            if IOObjectConformsTo(parent, "IOBlockStorageDriver") != 0 {
+                defer { IOObjectRelease(parent); IOObjectRelease(node) }
+                var result: UInt64 = 0
+                return IORegistryEntryGetRegistryEntryID(node, &result) == KERN_SUCCESS ? result : nil
+            }
+            IOObjectRelease(node)
+            node = parent
+        }
+        return nil
+    }
+
+    private func info(_ device: String) -> VolumeInfo? {
+        if let cached = metadata[device] { return cached }
+        guard let session, let disk = DADiskCreateFromBSDName(nil, session, device),
+              let fields = DADiskCopyDescription(disk) as? [String: Any] else { return nil }
+        var uuid: String?
+        if let value = fields[kDADiskDescriptionVolumeUUIDKey as String],
+           CFGetTypeID(value as CFTypeRef) == CFUUIDGetTypeID() {
+            uuid = CFUUIDCreateString(nil, (value as! CFUUID)) as String
+        }
+        let result = VolumeInfo(uuid: uuid, internalDevice: fields[kDADiskDescriptionDeviceInternalKey as String] as? Bool,
+                                image: fields[kDADiskDescriptionDeviceProtocolKey as String] as? String == "Virtual Interface" ||
+                                       fields[kDADiskDescriptionDeviceModelKey as String] as? String == "Disk Image",
+                                physicalID: physicalID(disk))
+        metadata[device] = result
+        return result
+    }
+
     // Only cached filesystem stats. A disconnected network mount must not block sampling.
-    private static func mounts() -> [MountedVolume] {
+    private func mounts(rediscover: Bool) -> [MountedVolume] {
+        if rediscover { metadata.removeAll(keepingCapacity: true) }
         let count = getfsstat(nil, 0, MNT_NOWAIT)
         guard count > 0 else { return [] }
         var records = Array(repeating: statfs(), count: Int(count))
@@ -211,11 +272,17 @@ public final class StorageSampler {
         return records.prefix(max(0, Int(actual))).compactMap { record in
             guard record.f_flags & UInt32(MNT_DONTBROWSE) == 0, record.f_blocks > 0 else { return nil }
             let path = withUnsafeBytes(of: record.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            guard path == "/" || path.hasPrefix("/Volumes/") else { return nil }
+            let local = record.f_flags & UInt32(MNT_LOCAL) != 0
+            guard path == "/" || (path.hasPrefix("/Volumes/") && path.split(separator: "/").count == 2) else { return nil }
+            let device = withUnsafeBytes(of: record.f_mntfromname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            let details = local ? info(device) : nil
+            guard details?.image != true else { return nil }
             let fs = withUnsafeBytes(of: record.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
             let (total, overflow) = record.f_blocks.multipliedReportingOverflow(by: UInt64(record.f_bsize))
             guard !overflow, total > 0, record.f_bavail <= record.f_blocks else { return nil }
-            return MountedVolume(id: path, fileSystem: fs, local: record.f_flags & UInt32(MNT_LOCAL) != 0,
+            return MountedVolume(id: path, uuid: details?.uuid, internalDevice: details?.internalDevice,
+                                 device: device.hasPrefix("/dev/") ? String(device.dropFirst(5)) : nil,
+                                 physicalID: details?.physicalID, fileSystem: fs, local: local,
                                  total: total, available: record.f_bavail * UInt64(record.f_bsize))
         }
     }

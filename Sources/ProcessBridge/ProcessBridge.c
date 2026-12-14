@@ -11,7 +11,7 @@
 #include <string.h>
 #include <stdio.h>
 
-int32_t *pb_copy_process_ids(size_t *count) {
+int32_t *pb_copy_process_ids(size_t *count, int currentUserOnly) {
     if (!count) return NULL;
     *count = 0;
     int bytes = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
@@ -20,7 +20,8 @@ int32_t *pb_copy_process_ids(size_t *count) {
     size_t capacity = (size_t)bytes / sizeof(int32_t) + 256;
     int32_t *pids = calloc(capacity, sizeof(int32_t));
     if (!pids) return NULL;
-    int received = proc_listpids(PROC_ALL_PIDS, 0, pids, (int)(capacity * sizeof(int32_t)));
+    int received = proc_listpids(currentUserOnly ? PROC_UID_ONLY : PROC_ALL_PIDS,
+                                currentUserOnly ? geteuid() : 0, pids, (int)(capacity * sizeof(int32_t)));
     if (received <= 0) { free(pids); return NULL; }
     *count = (size_t)received / sizeof(int32_t);
     return pids;

@@ -20,6 +20,17 @@ public struct OverviewHoverPolicy<Section: Hashable> {
         detailVisible ? 0.045 : 0.14
     }
 
+    /// Give diagonal movement toward an open inspector time to cross intervening rows.
+    /// Coordinates use the overview's top-left origin. Vertical movement stays fast.
+    public static func crossingDelay(from origin: CGPoint?, to point: CGPoint, edge: CGFloat?) -> TimeInterval {
+        guard let edge else { return presentationDelay(detailVisible: false) }
+        let normal = presentationDelay(detailVisible: true)
+        guard let origin else { return normal }
+        let approach = abs(origin.x - edge) - abs(point.x - edge)
+        guard approach >= 6, approach >= abs(point.y - origin.y) * 0.55 else { return normal }
+        return 0.18
+    }
+
     public mutating func update(section: Section?, location: CGPoint, interacting: Bool = false) -> Ticket? {
         guard location.x.isFinite, location.y.isFinite else { cancel(); return nil }
         guard !interacting else { suppressUntilMovement(at: location); return nil }

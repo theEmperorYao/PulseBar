@@ -29,7 +29,8 @@ struct HistoryChart: View {
     @State private var hover: CGFloat?
 
     var body: some View {
-        if let metric = choices.first(where: { $0.identity == selected }) ?? choices.first {
+        let color = store.display.tint == .blue ? self.color : Color(nsColor: store.display.tint.ink)
+        if !store.style.hideCharts.contains(store.activeSection), let metric = choices.first(where: { $0.identity == selected }) ?? choices.first {
             VStack(spacing: 5) {
                 HStack(spacing: 2) {
                     ForEach(HistoryRange.allCases, id: \.self) { range in
