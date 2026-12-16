@@ -9,6 +9,25 @@ final class MonitorPanel: NSPanel {
 
 private final class OverviewTrackingEffect: NSVisualEffectView {
     var trackPointer: ((NSEvent, Bool) -> Void)?
+    private let highlight = CALayer()
+
+    // Track the pointer independently of SwiftUI's detail layout and telemetry.
+    func highlightRow(_ rect: CGRect?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard var rect else { highlight.isHidden = true; return }
+        if highlight.superlayer == nil {
+            highlight.cornerRadius = 10
+            highlight.backgroundColor = NSColor.labelColor.withAlphaComponent(0.075).cgColor
+            highlight.zPosition = 1
+            layer?.addSublayer(highlight)
+        }
+        if !isFlipped { rect.origin.y = bounds.height - rect.maxY }
+        highlight.frame = rect
+        highlight.isHidden = false
+    }
+
     private var pointerArea: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -54,6 +73,11 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         overview = panel(title: "PulseBar · 系统概览", size: NSSize(width: store.panelWidth, height: store.overviewHeight))
         detail = panel(title: "PulseBar · 详情", size: NSSize(width: 440, height: height))
         overview.acceptsMouseMovedEvents = true
+        // Process links and preference changes can navigate without showDetail.
+        store.onSectionChanged = { [weak self] section in
+            guard let self, self.detail.isVisible else { return }
+            self.loadDetail(section)
+        }
         store.onVolumesChanged = { [weak self] in self?.resizeOverview() }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel, .mouseMoved]) { [weak self] event in
             guard let self, !self.modalInteraction else { return event }
@@ -85,7 +109,10 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
 
     private var unloadWork: DispatchWorkItem?
     private var overviewLoaded = false
-    private var detailLoaded = false
+    // Only the current host belongs to the window. Cache at most one per standard
+    // section until the existing close grace period expires.
+    private var detailHosts: [MonitorSection: NSView] = [:]
+    private var displayedSection: MonitorSection?
 
     private func loadOverview() {
         overviewLoaded = true
@@ -93,17 +120,31 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
                              hover: { [weak self] in self?.hover($0) },
                              enter: { [weak self] in self?.pointer($0, overview: true) },
                              click: { [weak self] in self?.showDetail($0, focus: true) },
-                             frames: { [weak self] in self?.sectionFrames = $0 },
+                             frames: { [weak self] frames in
+                                 guard let self else { return }
+                                 self.sectionFrames = frames
+                                 if let section = self.hoverPolicy.pending?.section { self.highlight(section) }
+                             },
                              menu: { [weak self] in self?.cancelHover(); self?.showMenu?() },
                              settings: { [weak self] in self?.showSettings?() }), in: overview)
     }
 
-    private func loadDetail() {
-        detailLoaded = true
-        install(DetailView(store: store,
-                           enter: { [weak self] in self?.pointer($0, overview: false) },
-                           close: { [weak self] in self?.hideAll() },
-                           action: { [weak self] in self?.perform($0, process: $1) }), in: detail)
+    private func loadDetail(_ section: MonitorSection) {
+        guard displayedSection != section else { return }
+        if let previous = displayedSection {
+            detailHosts[previous]?.removeFromSuperview()
+            if previous == .developer { detailHosts.removeValue(forKey: previous) }
+        }
+        displayedSection = section
+        if let host = detailHosts[section], let root = detail.contentView {
+            root.addSubview(host)
+            return
+        }
+        let view = DetailView(store: store, fixedSection: section,
+                              enter: { [weak self] in self?.pointer($0, overview: false) },
+                              close: { [weak self] in self?.hideAll() },
+                              action: { [weak self] in self?.perform($0, process: $1) })
+        detailHosts[section] = install(view, in: detail)
     }
 
     func toggle() { if overview.isVisible { hideAll() } else { showOverview() } }
@@ -111,8 +152,9 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
     func resizeOverview() {
         let screen = statusItem.button?.window?.screen ?? overview.screen ?? NSScreen.main
         let available = (screen?.visibleFrame.height ?? 900) - 24
-        let size = NSSize(width: store.panelWidth, height: min(available, store.overviewHeight))
-        let overflow = store.overviewHeight > available
+        let height = store.overviewHeight
+        let size = NSSize(width: store.panelWidth, height: min(available, height))
+        let overflow = height > available
         if store.overviewOverflows != overflow { store.overviewOverflows = overflow }
         guard overview.frame.size != size else { return }
         cancelHover()
@@ -153,7 +195,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         // Navigating replaces content in place. Window geometry and ordering only change
         // when the panel is first presented, not at every wheel/hover event.
         if !detail.isVisible {
-            if !detailLoaded { loadDetail() }
+            loadDetail(section)
             store.panelState = .detail
             positionDetail()
             detail.orderFrontRegardless()
@@ -167,6 +209,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
     func hideAll() {
         guard !interacting else { return }
         hoverWork?.cancel(); hideWork?.cancel()
+        highlight(nil)
         detail.orderOut(nil); overview.orderOut(nil)
         store.panelState = .hidden
         store.hoveredVolumeID = nil
@@ -183,7 +226,8 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
             guard let self, !self.overview.isVisible, !self.detail.isVisible else { return }
             self.detail.contentView = nil
             self.overview.contentView = nil
-            self.detailLoaded = false
+            self.displayedSection = nil
+            self.detailHosts.removeAll()
             self.overviewLoaded = false
             self.sectionFrames.removeAll()
             ProcessIconResolver.shared.clear()
@@ -227,7 +271,12 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         store.visibleSections.first { sectionFrames[$0]?.contains(point) == true }
     }
 
+    private func highlight(_ section: MonitorSection?) {
+        (overview.contentView as? OverviewTrackingEffect)?.highlightRow(section.flatMap { sectionFrames[$0] })
+    }
+
     private func cancelHover() {
+        highlight(nil)
         hoverWork?.cancel(); hoverWork = nil
         lastHoverPoint = nil
         hoverPolicy.suppressUntilMovement(at: overview.isVisible ? overviewPoint() : nil)
@@ -243,26 +292,40 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
 
     private func updateHover(at point: CGPoint) {
         hideWork?.cancel()
-        guard store.style.hover else { return }
+        guard store.style.hover else { cancelHover(); return }
         let previous = lastHoverPoint
         lastHoverPoint = point
+        let prior = hoverPolicy.pending
         let ticket = hoverPolicy.update(section: section(at: point), location: point, interacting: modalInteraction)
+        if prior != hoverPolicy.pending { highlight(hoverPolicy.pending?.section) }
         guard let ticket else {
             if hoverPolicy.pending == nil { hoverWork?.cancel(); hoverWork = nil }
             return
         }
         hoverWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.modalInteraction, self.overview.isVisible,
-                  self.hoverPolicy.isCurrent(ticket), self.section(at: self.overviewPoint()) == ticket.section else { return }
-            // Pinning retains the panels; it never disables module navigation or steals focus.
-            self.showDetail(ticket.section, focus: false)
-        }
         if detail.isVisible && store.activeSection == ticket.section { return }
-        hoverWork = work
         let edge: CGFloat = detail.frame.midX < overview.frame.midX ? 0 : overview.frame.width
         let delay = OverviewHoverPolicy<MonitorSection>.crossingDelay(from: previous, to: point,
                                                                     edge: detail.isVisible ? edge : nil)
+        scheduleHover(ticket, from: point, delay: delay)
+    }
+
+    private func scheduleHover(_ ticket: OverviewHoverPolicy<MonitorSection>.Ticket, from point: CGPoint, delay: TimeInterval) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.modalInteraction, self.store.style.hover, self.overview.isVisible, self.hoverPolicy.isCurrent(ticket) else { return }
+            let current = self.overviewPoint()
+            guard self.section(at: current) == ticket.section else {
+                self.updateHover(at: current)
+                return
+            }
+            // Skip expensive intermediate inspectors during a fast vertical sweep.
+            if OverviewHoverPolicy<MonitorSection>.isSweeping(from: point, to: current, delay: delay) {
+                self.scheduleHover(ticket, from: current, delay: delay)
+                return
+            }
+            self.showDetail(ticket.section, focus: false)
+        }
+        hoverWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
@@ -310,7 +373,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         let previous = isOverview ? overOverview : overDetail
         guard previous != inside else { return }
         if isOverview { overOverview = inside } else { overDetail = inside }
-        if isOverview && !inside { lastHoverPoint = nil; hoverWork?.cancel(); hoverPolicy.leave() }
+        if isOverview && !inside { highlight(nil); lastHoverPoint = nil; hoverWork?.cancel(); hoverPolicy.leave() }
         hideWork?.cancel()
         if !inside {
             let work = DispatchWorkItem { [weak self] in
@@ -359,16 +422,18 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         window.hasShadow = true
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isMovableByWindowBackground = false
-        window.animationBehavior = .utilityWindow
+        window.animationBehavior = .none
         return window
     }
 
-    private func install<Content: View>(_ view: Content, in window: NSWindow) {
+    @discardableResult private func install<Content: View>(_ view: Content, in window: NSWindow) -> NSView {
         let effect: NSVisualEffectView
         if window === overview {
             let tracking = OverviewTrackingEffect(frame: NSRect(origin: .zero, size: window.frame.size))
             tracking.trackPointer = { [weak self] event, inside in self?.trackOverviewPointer(event, inside: inside) }
             effect = tracking
+        } else if let root = window.contentView as? NSVisualEffectView {
+            effect = root
         } else { effect = NSVisualEffectView(frame: NSRect(origin: .zero, size: window.frame.size)) }
         effect.material = .hudWindow
         effect.state = .active
@@ -378,9 +443,13 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         effect.layer?.masksToBounds = true
         let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor).opacity(0.74))
             .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.5)))
-        host.translatesAutoresizingMaskIntoConstraints = false
+        // Panel geometry is owned by AppKit. Avoid probing the entire dashboard
+        // at minimum, ideal and maximum sizes on every section change.
+        host.sizingOptions = []
+        host.frame = effect.bounds
+        host.autoresizingMask = [.width, .height]
         effect.addSubview(host)
-        NSLayoutConstraint.activate([host.leadingAnchor.constraint(equalTo: effect.leadingAnchor), host.trailingAnchor.constraint(equalTo: effect.trailingAnchor), host.topAnchor.constraint(equalTo: effect.topAnchor), host.bottomAnchor.constraint(equalTo: effect.bottomAnchor)])
-        window.contentView = effect
+        if window.contentView !== effect { window.contentView = effect }
+        return host
     }
 }

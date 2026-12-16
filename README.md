@@ -6,7 +6,7 @@
 
 [下载最新的 Apple Silicon 安装包](https://github.com/theEmperorYao/PulseBar/releases/latest/download/PulseBar-arm64.dmg) · [版本说明与校验文件](https://github.com/theEmperorYao/PulseBar/releases/latest)
 
-**0.2.0 是未公证测试版**，使用 Apple Development 开发签名。需要 M 系列 Mac 和 macOS 14 以上版本。首次启动可能被 macOS 拦截，风扇调速服务可能不可用。打开 DMG 后将 PulseBar 拖入「应用程序」，再从那里启动。旧版用户手动安装本版一次后，即可右键菜单栏选择「检查更新…」。
+**0.2.1 是未公证测试版**，使用 Apple Development 开发签名。需要 M 系列 Mac 和 macOS 14 以上版本。首次启动可能被 macOS 拦截，风扇调速服务可能不可用。打开 DMG 后将 PulseBar 拖入「应用程序」，再从那里启动。使用 0.2.0 公开测试版的用户可直接右键菜单栏选择「检查更新…」。更早的版本需手动安装一次。
 
 ## 从源码构建
 
@@ -146,9 +146,9 @@ PB_MATRIX=hidden,summary,memory,cpu,processes,docker,hidden PB_SECONDS=10 swift 
 
 日志中 `MATRIX` 后面依次为页面、测试进程平均 CPU 百分比、已退出子进程平均 CPU 百分比、期末物理内存占用（MiB）和采样次数。100% 表示占用一个逻辑核。测试进程加载 XCTest 并使用独立状态栏按钮，适合比较相同测试的前后变化。发布版请单独测量。
 
-## 0.2.0 应用内更新
+## 应用内更新（从 0.2.0 开始）
 
-右键菜单栏选择「检查更新…」，或进入「通用与外观 → 软件更新」。默认仅手动检查，可选择每天自动检查，安装前需确认。首次启用需要安装含更新器的版本，并从可写入的应用程序目录运行。旧版无更新器，无法自行发现首个新版。
+右键菜单栏选择「检查更新…」，或进入「通用与外观 → 软件更新」。默认仅手动检查，可选择每天自动检查，安装前需确认。首次启用需要安装含更新器的版本，并从可写入的应用程序目录运行。0.2.0 之前的版本没有更新器。
 
 打包脚本下载 [Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0)，以固定 SHA-256 验证官方归档并嵌入框架及许可证。直接运行 swift build 的开发版本不包含 Sparkle。签名密钥保存在本机钥匙串的 com.local.pulsebar.sparkle 账户，应用只包含 Ed25519 公钥。换机前请安全备份密钥，不要提交或发布私钥。
 

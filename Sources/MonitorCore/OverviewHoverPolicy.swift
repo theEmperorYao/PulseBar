@@ -17,7 +17,7 @@ public struct OverviewHoverPolicy<Section: Hashable> {
     /// Initial opening filters accidental passes; an already open inspector should follow
     /// deliberate row changes within a few display frames instead of waiting another 220ms.
     public static func presentationDelay(detailVisible: Bool) -> TimeInterval {
-        detailVisible ? 0.045 : 0.14
+        detailVisible ? 0.016 : 0.10
     }
 
     /// Give diagonal movement toward an open inspector time to cross intervening rows.
@@ -28,7 +28,12 @@ public struct OverviewHoverPolicy<Section: Hashable> {
         guard let origin else { return normal }
         let approach = abs(origin.x - edge) - abs(point.x - edge)
         guard approach >= 6, approach >= abs(point.y - origin.y) * 0.55 else { return normal }
-        return 0.18
+        return 0.12
+    }
+
+    /// Ignore small hand movements and preserve the existing diagonal crossing grace period.
+    public static func isSweeping(from origin: CGPoint, to point: CGPoint, delay: TimeInterval) -> Bool {
+        delay == presentationDelay(detailVisible: true) && abs(point.y - origin.y) >= 560 * delay
     }
 
     public mutating func update(section: Section?, location: CGPoint, interacting: Bool = false) -> Ticket? {

@@ -16,10 +16,14 @@ final class IdleMemoryTests: XCTestCase {
         let windows = NSApp.windows.filter { $0.isVisible && $0 is MonitorPanel }
         XCTAssertEqual(windows.count, 2)
         let roots = windows.map { $0.contentView }
+        weak var memoryHost = windows.first { $0.title == "PulseBar · 详情" }?.contentView?.subviews.first
+        XCTAssertNotNil(memoryHost)
         panels.hideAll()
         panels.scheduleUnload(after: 0.02)
         panels.showDetail(.cpu, focus: false)
         try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(memoryHost)
+        XCTAssertNil(memoryHost?.window)
         for (window, root) in zip(windows, roots) {
             XCTAssertTrue(window.contentView === root)
         }
@@ -27,6 +31,7 @@ final class IdleMemoryTests: XCTestCase {
         panels.scheduleUnload(after: 0.02)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(windows.allSatisfy { $0.contentView == nil })
+        XCTAssertNil(memoryHost)
         panels.showDetail(.memory, focus: false)
         XCTAssertTrue(windows.allSatisfy { $0.isVisible && $0.contentView != nil })
         XCTAssertTrue(store.networkModel === model)

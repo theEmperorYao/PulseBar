@@ -5,6 +5,7 @@ import FanControlIPC
 
 struct FanControlView: View {
     @ObservedObject var client: FanControlClient
+    var visible = true
     private let refreshTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -49,12 +50,25 @@ struct FanControlView: View {
                 Text(message).font(.system(size: 10)).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .onAppear { client.refreshAuthorization(); if client.authorization == .enabled { client.refreshStatus() } }
-        .onReceive(refreshTimer) { _ in if client.authorization == .enabled && !client.isBusy { client.refreshStatus() } }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            client.refreshAuthorization()
-            if client.authorization == .enabled { client.refreshStatus() }
+        .task(id: visible) {
+            // A quick pass over Sensors should not trigger synchronous signature checks.
+            guard visible else { return }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            refreshIfIdle()
         }
+        .onReceive(refreshTimer) { _ in
+            if visible && client.authorization == .enabled && !client.isBusy { client.refreshStatus() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if visible { refreshIfIdle() }
+        }
+    }
+
+    private func refreshIfIdle() {
+        guard !client.isBusy else { return }
+        // refreshStatus validates authorization itself before sending a request.
+        if client.authorization != .enabled { client.refreshAuthorization() }
+        if client.authorization == .enabled { client.refreshStatus() }
     }
 }
 

@@ -159,7 +159,13 @@ import FanControlIPC
     }
     let fanControl = FanControlClient()
     private var telemetry = Telemetry()
-    @Published var activeSection: MonitorSection = .cpu { didSet { updatePolicy() } }
+    var onSectionChanged: ((MonitorSection) -> Void)?
+    @Published var activeSection: MonitorSection = .cpu {
+        didSet {
+            updatePolicy()
+            if activeSection != oldValue { onSectionChanged?(activeSection) }
+        }
+    }
     @Published var cpuTab: CPUTab = .overview { didSet { updatePolicy() } }
     @Published var selectedCore: Int?
     @Published var selectedProcessID: ProcessIdentity?
@@ -195,7 +201,13 @@ import FanControlIPC
     var panelState = PanelState.hidden {
         didSet {
             updatePolicy()
-            if oldValue != panelState { objectWillChange.send(); updateHistory() }
+            guard oldValue != panelState else { return }
+            objectWillChange.send()
+            // Live history already arrives with each sample. Only a non-live
+            // inspector changes the archive selection when it opens or closes.
+            if historyRange != .live && (oldValue == .detail || panelState == .detail) {
+                updateHistory()
+            }
         }
     }
 

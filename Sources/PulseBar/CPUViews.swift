@@ -35,7 +35,7 @@ struct CPUDetailView: View {
     }
 
     private func overview(_ cpu: CPUReading) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        LazyVStack(alignment: .leading, spacing: 12) {
             HStack {
                 StatPair(label: "总使用率", value: Format.percent(cpu.usage, decimals: 1), color: Palette.cpu)
                 StatPair(label: "用户", value: Format.percent(cpu.user, decimals: 1))

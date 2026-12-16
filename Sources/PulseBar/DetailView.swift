@@ -4,6 +4,8 @@ import MonitorCore
 
 struct DetailView: View {
     @ObservedObject var store: MonitorStore
+    var fixedSection: MonitorSection? = nil
+    private var section: MonitorSection { fixedSection ?? store.activeSection }
     var enter: (Bool) -> Void
     var close: () -> Void
     var action: (ProcessAction, ProcessReading) -> Void
@@ -11,9 +13,9 @@ struct DetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: store.activeSection.symbol).font(.system(size: 20, weight: .light)).foregroundStyle(store.activeSection.color)
+                Image(systemName: section.symbol).font(.system(size: 20, weight: .light)).foregroundStyle(section.color)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(store.activeSection.title).font(.system(size: 17, weight: .semibold))
+                    Text(section.title).font(.system(size: 17, weight: .semibold))
                     Text(subtitle).font(.system(size: 10)).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -22,14 +24,14 @@ struct DetailView: View {
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 11)) }.foregroundStyle(.secondary).help("关闭面板 · Esc")
             }.buttonStyle(.plain).padding(14)
             SectionRule().padding(.horizontal, 14)
-            if store.activeSection == .cpu {
+            if section == .cpu {
                 Picker("CPU 详情", selection: $store.cpuTab) {
                     ForEach(CPUTab.allCases) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
                 .padding(.horizontal, 14).padding(.top, 14)
-            } else if store.activeSection == .developer {
+            } else if section == .developer {
                 DeveloperTabsView(store: store).padding(.horizontal, 14).padding(.top, 14)
-            } else if store.activeSection == .network {
+            } else if section == .network {
                 Picker("网络详情", selection: $store.networkTab) {
                     ForEach(NetworkTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
@@ -39,8 +41,8 @@ struct DetailView: View {
               ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: 0).id("detail-top")
-                    VStack(alignment: .leading, spacing: 12) {
-                        switch store.activeSection {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        switch section {
                         case .cpu: CPUDetailView(store: store, action: action)
                         case .memory: memory
                         case .network: NetworkPanel(store: store, model: store.networkModel)
@@ -51,15 +53,16 @@ struct DetailView: View {
                         }
                     }
                     .padding(.horizontal, 14)
-                    .padding(.top, [.cpu, .network, .developer].contains(store.activeSection) ? 12 : 26)
+                    .padding(.top, [.cpu, .network, .developer].contains(section) ? 12 : 26)
                     .padding(.bottom, 14)
                 }.frame(maxWidth: .infinity, alignment: .leading)
               }
-              .onChange(of: store.activeSection) { _, _ in proxy.scrollTo("detail-top", anchor: .top) }
+              .onAppear { if fixedSection != nil { proxy.scrollTo("detail-top", anchor: .top) } }
+              .onChange(of: section) { _, _ in proxy.scrollTo("detail-top", anchor: .top) }
               .onChange(of: store.developerTab) { _, _ in proxy.scrollTo("detail-top", anchor: .top) }
               .onChange(of: store.networkTab) { _, _ in proxy.scrollTo("detail-top", anchor: .top) }
               .onChange(of: store.hoveredVolumeID) { _, _ in
-                  if store.activeSection == .disk { proxy.scrollTo("detail-top", anchor: .top) }
+                  if section == .disk { proxy.scrollTo("detail-top", anchor: .top) }
               }
               .onChange(of: store.cpuTab) { _, _ in proxy.scrollTo("detail-top", anchor: .top) }
             }
@@ -67,7 +70,7 @@ struct DetailView: View {
                 Circle().fill(.green).frame(width: 4, height: 4)
                 Text(store.isPinned ? "已固定 · 悬停仍可切换模块" : "悬停查看 · 点击图钉固定")
                 Spacer()
-                Text(store.activeSection == .developer ? "按需采集" : "\(store.display.seconds) 秒刷新")
+                Text(section == .developer ? "按需采集" : "\(store.display.seconds) 秒刷新")
             }.font(.system(size: 9)).foregroundStyle(.tertiary).padding(.horizontal, 14).padding(.vertical, 8)
         }
         .transaction { transaction in
@@ -78,7 +81,7 @@ struct DetailView: View {
     }
 
     private var subtitle: String {
-        switch store.activeSection {
+        switch section {
         case .cpu: return "\(store.snapshot?.cpu.cores.count ?? 0) 个逻辑核心 · \(topology(store.snapshot?.cpu ?? .empty))"
         case .memory: return "物理内存与内存压力"
         case .network: return "主网络接口 · 出口与收发记录"
@@ -157,7 +160,7 @@ struct DetailView: View {
     }
 
     private var sensors: some View {
-        VStack(alignment: .leading, spacing: 15) {
+        LazyVStack(alignment: .leading, spacing: 15) {
             HStack {
                 StatPair(label: "CPU 传感器均值", value: store.sensors.cpuTemperature.map(store.style.temperature) ?? "—", color: .orange)
                 StatPair(label: "系统热状态", value: Format.thermal)
@@ -179,7 +182,7 @@ struct DetailView: View {
                 }
             }
             SectionRule()
-            FanControlView(client: store.fanControl)
+            FanControlView(client: store.fanControl, visible: store.panelState == .detail && store.activeSection == .system)
             if let snapshot = store.snapshot {
                 ChipPowerView(metrics: snapshot.chip, electrical: store.sensors.electrical)
             }
