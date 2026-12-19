@@ -171,4 +171,10 @@ PB_MATRIX=hidden,summary,memory,cpu,processes,docker,hidden PB_SECONDS=10 swift 
 1. 在 Resources/Info.plist 递增 CFBundleVersion 和 CFBundleShortVersionString。每次公开发行使用新的版本和标签。
 2. 正式发布时，将 PULSEBAR_SIGN_IDENTITY 设置为完整的 Developer ID Application 证书名称，将 PULSEBAR_NOTARY_PROFILE 设置为已有的 notarytool 钥匙串配置名称。两者需在构建及打包时保持一致。未设置时生成本机测试版，不能保证通过其他 Mac 的 Gatekeeper 检查。
 3. 运行 `./scripts/build-app.sh && ./scripts/package-update.sh`。打包脚本验证 DMG、应用签名、更新清单签名和下载包签名。产物在 dist/v版本号-构建号/。签名后请勿手动修改清单。
-4. 确定公开发布后，将该目录的 PulseBar-arm64.dmg、appcast.xml、SHA256SUMS 一起上传到 theEmperorYao/PulseBar 的 v版本号 Release，并标记为 Latest。更新地址使用 releases/latest/download/appcast.xml，预发布或草稿不会成为此地址的更新源。源码仓库可保持私有。首次公开发布前，检查更新可能提示无法获取更新信息。
+4. 确定公开发布后，将该目录的 PulseBar-arm64.dmg、appcast.xml、SHA256SUMS 一起上传到 theEmperorYao/PulseBar 的 v版本号 Release，并标记为 Latest。更新地址使用 releases/latest/download/appcast.xml，预发布或草稿不会成为此地址的更新源。首次公开发布前，检查更新可能提示无法获取更新信息。
+
+## 许可证
+
+PulseBar 的原创代码采用 [MIT 许可证](LICENSE)，版权归 theEmperorYao 所有。允许使用、修改、分发和商用。分发软件副本或实质性部分时，请保留版权声明和许可声明。
+
+第三方组件仍遵循各自的许可证，详见[第三方声明](Resources/ThirdPartyNotices.txt)和 [macmon 许可证](Vendor/macmon-0.12.2/LICENSE)。Sparkle 的许可文件随应用一同分发。
