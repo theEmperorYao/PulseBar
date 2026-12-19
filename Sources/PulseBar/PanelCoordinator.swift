@@ -123,6 +123,11 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
     private func loadOverview() {
         overviewLoaded = true
         install(OverviewView(store: store,
+                             toggleMachine: { [weak self] in
+                                 guard let self else { return }
+                                 self.store.machineExpanded.toggle()
+                                 self.resizeOverview()
+                             },
                              hover: { [weak self] in self?.hover($0) },
                              enter: { [weak self] in self?.pointer($0, overview: true) },
                              click: { [weak self] in self?.showDetail($0, focus: true) },
@@ -242,6 +247,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         store.panelState = .hidden
         store.hoveredVolumeID = nil
         store.isPinned = false
+        store.machineExpanded = false
         overDetail = false; overOverview = false
         lastHoverPoint = nil
         hoverPolicy.leave()
@@ -406,6 +412,10 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         return true
     }
 
+    static func shouldCollapseDetail(mouse: CGPoint, overview: CGRect, detail: CGRect, editing: Bool) -> Bool {
+        !editing && !overview.contains(mouse) && !detail.contains(mouse)
+    }
+
     func pointer(_ inside: Bool, overview isOverview: Bool) {
         let previous = isOverview ? overOverview : overDetail
         guard previous != inside else { return }
@@ -415,6 +425,12 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         if !inside && !modalInteraction {
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.overview.isVisible, !self.overOverview, !self.overDetail, !self.store.isPinned, !self.modalInteraction else { return }
+                // SwiftUI hover can end while typing or refreshing the results.
+                // Recheck the actual pointer before committing the delayed close.
+                guard self.detail.isVisible, Self.shouldCollapseDetail(
+                    mouse: NSEvent.mouseLocation, overview: self.overview.frame, detail: self.detail.frame,
+                    editing: (self.detail.firstResponder as? NSTextView)?.isFieldEditor == true
+                ) else { return }
                 self.detail.orderOut(nil)
                 self.store.panelState = .overview
             }

@@ -10,6 +10,8 @@ struct SectionFrames: PreferenceKey {
 
 struct OverviewView: View {
     @ObservedObject var store: MonitorStore
+    @State private var machine: MachineInfo?
+    var toggleMachine: () -> Void
     var hover: (MonitorSection) -> Void
     var enter: (Bool) -> Void
     var click: (MonitorSection) -> Void
@@ -19,23 +21,42 @@ struct OverviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Text("系统概览").font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
-                Text("\(store.snapshot?.cpu.cores.count ?? 0) 核")
-                    .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(.primary.opacity(0.06), in: Capsule())
-                Spacer(minLength: 4)
-                Button { store.isPinned.toggle() } label: {
-                    Image(systemName: store.isPinned ? "pin.fill" : "pin")
-                        .foregroundStyle(store.isPinned ? Palette.cpu : Color.secondary)
-                }.buttonStyle(.plain).help(store.isPinned ? "取消固定" : "固定面板")
-                Button(action: settings) { Image(systemName: "gearshape").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).help("打开设置 · ⌘,")
-                Button(action: menu) { Image(systemName: "ellipsis.circle").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).help("设置与退出")
-            }.font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                .padding(.horizontal, 16).frame(height: 48)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    Button(action: toggleMachine) {
+                        HStack(spacing: 5) {
+                            Text(machine?.shortModel ?? "系统概览")
+                                .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                            Image(systemName: store.machineExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(.primary)
+                        .help(machine?.model ?? "设备信息")
+                        .accessibilityHint(store.machineExpanded ? "收起设备信息" : "展开设备信息")
+                    Button { store.isPinned.toggle() } label: {
+                        Image(systemName: store.isPinned ? "pin.fill" : "pin")
+                            .foregroundStyle(store.isPinned ? Palette.cpu : Color.secondary)
+                    }.buttonStyle(.plain).help(store.isPinned ? "取消固定" : "固定面板")
+                    Button(action: settings) { Image(systemName: "gearshape").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain).help("打开设置 · ⌘,")
+                    Button(action: menu) { Image(systemName: "ellipsis.circle").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain).help("设置与退出")
+                }.font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                if store.machineExpanded, let machine {
+                    let processor = machine.processorDetail(
+                        cpu: store.snapshot?.cpu.cores.count, gpu: store.gpu.coreCount)
+                    Grid(alignment: .leading, verticalSpacing: 4) {
+                        machineRow("机型", machine.model)
+                        machineRow("型号标识", machine.identifier)
+                        machineRow("处理器", processor.title, help: processor.help)
+                        machineRow("系统版本", machine.system + " (" + machine.build + ")")
+                    }.font(.system(size: 11)).padding(.top, 4)
+                }
+            }.padding(.horizontal, 16).frame(height: store.machineHeaderHeight)
+                .task {
+                    let info = await Task.detached(priority: .userInitiated) { MachineInfo.read() }.value
+                    if !Task.isCancelled { machine = info }
+                }
             SectionRule().padding(.horizontal, 16).padding(.bottom, 5)
             if store.overviewOverflows {
                 ScrollView { rows }
@@ -52,6 +73,13 @@ struct OverviewView: View {
         .coordinateSpace(name: "overview")
         .onPreferenceChange(SectionFrames.self, perform: frames)
         .onHover(perform: enter)
+    }
+
+    private func machineRow(_ label: String, _ value: String, help: String? = nil) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary)
+            Text(value).lineLimit(1).help(help ?? value)
+        }
     }
 
     private var rows: some View {

@@ -38,12 +38,8 @@ struct DeveloperMode: Equatable, Sendable {
 
     init(enabled: Bool = true) { self.enabled = enabled }
 
-    init(defaults: UserDefaults, previouslyLaunched: Bool) {
-        if defaults.object(forKey: Self.masterKey) == nil {
-            // Save the first-run decision before hasLaunched changes on the next launch.
-            defaults.set(previouslyLaunched, forKey: Self.masterKey)
-        }
-        enabled = defaults.bool(forKey: Self.masterKey)
+    init(defaults: UserDefaults) {
+        enabled = (defaults.object(forKey: Self.masterKey) as? Bool) ?? true
         disabled = Set((defaults.stringArray(forKey: Self.disabledKey) ?? []).compactMap(DeveloperModule.init(rawValue:)))
         if disabled.count == DeveloperModule.allCases.count { disabled.remove(.dashboard) }
     }

@@ -43,7 +43,10 @@ final class DisplayPreferencesTests: XCTestCase {
         store.display.panel = [.disk]
         XCTAssertEqual(store.activeSection, .disk)
         XCTAssertEqual(store.visibleSections, [.disk])
-        XCTAssertEqual(store.overviewHeight, 156)
+        XCTAssertEqual(store.overviewHeight, 148)
+        store.machineExpanded = true
+        XCTAssertEqual(store.overviewHeight, 226)
+        store.machineExpanded = false
         XCTAssertEqual(store.display.menu, DisplayPreferences.combined)
         let image = StatusItemRenderer.image(cores: [], usage: nil, layout: .init(items: [.disk, .network]))
         XCTAssertEqual(image.size.width, 81)

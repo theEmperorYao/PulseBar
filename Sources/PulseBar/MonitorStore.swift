@@ -45,6 +45,7 @@ import FanControlIPC
         }
     }
     @Published var hoveredVolumeID: String?
+    @Published var machineExpanded = false
     @Published var overviewOverflows = false
     @Published var networkTab: NetworkTab = .overview
     @Published private(set) var developerMode: DeveloperMode

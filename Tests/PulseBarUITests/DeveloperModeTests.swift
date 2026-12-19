@@ -3,24 +3,26 @@ import MonitorCore
 @testable import PulseBar
 
 final class DeveloperModeTests: XCTestCase {
-    func testFirstLaunchStaysOffAndUpgradePreservesDeveloperFeatures() throws {
+    func testDeveloperModeDefaultsOnAndPreservesUserChoices() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        XCTAssertFalse(DeveloperMode(defaults: defaults, previouslyLaunched: false).enabled)
-        XCTAssertFalse(DeveloperMode(defaults: defaults, previouslyLaunched: true).enabled)
-        defaults.removePersistentDomain(forName: suite)
-        var mode = DeveloperMode(defaults: defaults, previouslyLaunched: true)
+        var mode = DeveloperMode(defaults: defaults)
+        XCTAssertTrue(mode.enabled)
         XCTAssertEqual(mode.tabs, DeveloperTab.allCases)
 
         mode.toggle(.listeners)
         mode.toggle(.docker)
         mode.enabled = false
         mode.save(to: defaults)
-        var restored = DeveloperMode(defaults: defaults, previouslyLaunched: true)
+        var restored = DeveloperMode(defaults: defaults)
+        XCTAssertFalse(restored.enabled)
         XCTAssertTrue(restored.tabs.isEmpty)
         restored.enabled = true
+        restored.save(to: defaults)
+        restored = DeveloperMode(defaults: defaults)
+        XCTAssertTrue(restored.enabled)
         XCTAssertEqual(restored.tabs, [.jvm, .history, .alerts, .dashboard, .pods])
         for module in DeveloperModule.allCases where restored.includes(module) {
             restored.toggle(module)

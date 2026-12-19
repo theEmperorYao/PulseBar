@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         configureApplicationMenu()
         SoftwareUpdates.shared.start()
         applyTheme(defaults.string(forKey: themeKey) ?? "dark")
-        let mode = DeveloperMode(defaults: defaults, previouslyLaunched: defaults.bool(forKey: firstRunKey))
+        let mode = DeveloperMode(defaults: defaults)
         store = MonitorStore(archiveURL: MetricHistory.localURL, developerMode: mode)
         store.display = DisplayPreferences.load(defaults)
         if let tab = CPUTab(rawValue: store.style.cpuStart) { store.cpuTab = tab }

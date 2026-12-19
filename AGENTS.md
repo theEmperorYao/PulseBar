@@ -8,3 +8,4 @@ Native macOS app: SwiftUI + AppKit, macOS 14+, Swift Package Manager. Use Swift 
 - Fan control uses an explicitly user-approved, signed helper. Never register a service, trigger administrator prompts or write physical fan settings during automated development checks. Use mock helper self-tests; real approval and adjustment belong to the user.
 - Process actions require fresh identity (PID + start time) and ownership verification. Do not signal system or other-user processes. Force termination always has explicit confirmation. Never test process termination on a pre-existing process; create a disposable fixture subprocess.
 - Verify changes with `swift build` and `swift test`, then build and run the .app and inspect real UI.
+- Keep the app version unchanged during development. Bump it once when preparing the final commit for a batch of changes.

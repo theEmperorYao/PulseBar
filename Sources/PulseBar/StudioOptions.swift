@@ -70,9 +70,10 @@ extension DisplayPreferences {
 
 @MainActor extension MonitorStore {
     var style: StudioOptions { display.options }
+    var machineHeaderHeight: CGFloat { machineExpanded ? 118 : 40 }
     var overviewHeight: CGFloat {
         let extra = visibleSections.contains(.disk) ? max(0, shownVolumes.count - 1) * 32 : 0
-        return CGFloat(102 + visibleSections.count * 54 + extra)
+        return machineHeaderHeight + CGFloat(54 + visibleSections.count * 54 + extra)
     }
     var panelWidth: CGFloat { CGFloat(style.width) }
     var primaryTemperature: Double? {
