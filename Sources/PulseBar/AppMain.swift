@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var preferences: NSWindow?
     private var store: MonitorStore!
     private var heavyPower = false
+    private var sensorRanges: [Range<CGFloat>] = []
     private var statusItem: NSStatusItem!
     private var coordinator: PanelCoordinator!
     private let defaults = UserDefaults.standard
@@ -85,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         coordinator = PanelCoordinator(store: store, statusItem: statusItem)
         coordinator.showSettings = { [weak self] in self?.showSettings() }
+        coordinator.showFanSettings = { [weak self] in self?.showFanSettings() }
         coordinator.showMenu = { [weak self] in self?.openStatusMenu() }
         store.onSample = { [weak self] in self?.updateStatus() }
         let workspace = NSWorkspace.shared.notificationCenter
@@ -148,24 +150,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let watts = snapshot.chip.watts["Chip"]
         heavyPower = (watts ?? 0) >= (heavyPower ? 25 : 30)
         func render(selected: Bool) -> NSImage {
-            StatusItemRenderer.render(store: store, appearance: button.effectiveAppearance, selected: selected, heavyPower: heavyPower)
+            StatusItemRenderer.render(store: store, appearance: button.effectiveAppearance, selected: selected, heavyPower: heavyPower) {
+                self.sensorRanges = $0
+            }
         }
         button.image = render(selected: false)
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         button.alternateImage = dark ? button.image : render(selected: true)
         let summary = (button.image?.accessibilityDescription ?? "").replacingOccurrences(of: "磁盘可用", with: store.diskName + "可用")
-        button.toolTip = "PulseBar\n" + summary.replacingOccurrences(of: "，", with: "\n") + "\n点击查看总览 · 右键打开菜单"
+        button.toolTip = "PulseBar\n" + summary.replacingOccurrences(of: "，", with: "\n") +
+            (sensorRanges.isEmpty ? "" : "\n点击温度或风扇直接调速") + "\n点击查看总览 · 右键打开菜单"
         button.setAccessibilityValue(summary)
     }
 
     @objc private func checkUpdates() { SoftwareUpdates.shared.check() }
 
-    @objc private func showSettings() {
+    @objc private func showFanSettings() {
+        if preferences == nil { openSettings(page: .system) }
+        else {
+            showSettings()
+            NotificationCenter.default.post(name: .showFanSettings, object: store)
+        }
+    }
+    @objc private func showSettings() { openSettings(page: .global) }
+
+    private func openSettings(page: PreferencesView.Page) {
         coordinator.hideAll()
         if preferences == nil {
             let view = PreferencesView(store: store, change: { [weak self] in self?.applyDisplay($0) },
                 theme: { [weak self] in self?.changeTheme($0) }, login: { [weak self] in self?.toggleLogin() },
-                developer: { [weak self] in self?.changeDeveloper($0) })
+                developer: { [weak self] in self?.changeDeveloper($0) }, page: page)
             let window = NSWindow(contentViewController: NSHostingController(rootView: view))
             window.title = "PulseBar 设置"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -209,6 +223,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func statusClicked(_ sender: NSStatusBarButton) {
         if NSApp.currentEvent?.type == .rightMouseUp {
             openStatusMenu()
+        } else if let event = NSApp.currentEvent, event.type == .leftMouseUp,
+                  let image = sender.image, !sensorRanges.isEmpty {
+            let x = sender.convert(event.locationInWindow, from: nil).x - (sender.bounds.width - image.size.width) / 2
+            if sensorRanges.contains(where: { $0.contains(x) }) {
+                coordinator.toggleSensors()
+            } else { coordinator.toggle() }
         } else {
             coordinator.toggle()
         }
@@ -231,6 +251,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if store.developerEnabled { addItem("开发者", action: #selector(showDeveloper), to: menu) }
         if store.visibleSections.contains(.system) { addItem("传感器", action: #selector(showSensors), to: menu) }
         menu.addItem(.separator())
+        let fanItem = NSMenuItem(title: "风扇调速", action: nil, keyEquivalent: "")
+        let fanMenu = NSMenu(title: "风扇调速")
+        let sets = FanSpeedSet.decode(defaults.data(forKey: FanSpeedSet.storageKey) ?? Data())
+        fanMenu.autoenablesItems = false
+        let controls = NSMenuItem()
+        controls.isEnabled = true
+        let host = NSHostingView(rootView: FanSpeedMenu(client: store.fanControl, sets: sets))
+        let rows = max(2, store.fanControl.status?.fans.count ?? store.sensors.fans.count)
+        host.sizingOptions = []
+        host.frame.size = NSSize(width: 330, height: 88 + 68 * rows + (sets.isEmpty ? 0 : 28 + 32 * sets.count))
+        controls.view = host
+        fanMenu.addItem(controls)
+        fanMenu.addItem(.separator())
+        addItem("风扇设置…", action: #selector(showFanSettings), to: fanMenu)
+        fanItem.submenu = fanMenu
+        menu.addItem(fanItem)
         addItem("设置…", action: #selector(showSettings), to: menu, key: ",")
         if SoftwareUpdates.shared.ready { addItem("检查更新…", action: #selector(checkUpdates), to: menu) }
         addDeveloperSettings(to: menu)
@@ -369,6 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "PulseBar")
         let quit = NSMenuItem(title: "退出 PulseBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        addItem("风扇调速…", action: #selector(showFanSettings), to: appMenu)
         addItem("设置…", action: #selector(showSettings), to: appMenu, key: ",")
         appMenu.addItem(quit)
         appItem.submenu = appMenu

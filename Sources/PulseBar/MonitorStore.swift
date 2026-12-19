@@ -33,11 +33,16 @@ import FanControlIPC
         var selectedCPUHistory: [Double] = []
         var selectedMemoryHistory: [Double] = []
     }
+    private var fanObserver: AnyCancellable?
     private let archiveURL: URL?
-    init(archiveURL: URL? = nil, developerMode: DeveloperMode = DeveloperMode()) {
+    init(archiveURL: URL? = nil, developerMode: DeveloperMode = DeveloperMode(), fanClient: FanControlClient? = nil) {
+        self.fanControl = fanClient ?? FanControlClient()
         self.archiveURL = archiveURL
         self.developerMode = developerMode
         self.developerTab = developerMode.tabs.first ?? .ports
+        fanObserver = fanControl.$profiles.map { !$0.isEmpty }.removeDuplicates().sink { [queue, worker] active in
+            queue.async { worker.controllingFans = active }
+        }
     }
     @Published var hoveredVolumeID: String?
     @Published var overviewOverflows = false
@@ -157,7 +162,7 @@ import FanControlIPC
             }
         }
     }
-    let fanControl = FanControlClient()
+    let fanControl: FanControlClient
     private var telemetry = Telemetry()
     var onSectionChanged: ((MonitorSection) -> Void)?
     @Published var activeSection: MonitorSection = .cpu {
@@ -173,6 +178,7 @@ import FanControlIPC
     @Published var onlyMyProcesses = false
     @Published var sortByMemory = false
     @Published var isPinned = false
+    @Published var directSensors = false
     @Published var actionMessage: String?
     @Published var actionFailed = false
     var snapshot: SystemSnapshot? { telemetry.snapshot }
@@ -217,6 +223,7 @@ import FanControlIPC
     }
 
     func stop() {
+        fanControl.disconnect()
         resourceRules.reset()
         signalObserver = nil
         dockerPoll?.cancel()
@@ -276,6 +283,12 @@ import FanControlIPC
             next.processesByMemory = batch.byMemory
             next.cpuLeaders.refresh(batch.all, options: style.sampling, memory: false)
             next.memoryLeaders.refresh(batch.byMemory, options: style.sampling, memory: true)
+        }
+        if let date = frame.sensorDate {
+            var values = Dictionary(sensors.temperatures.map { ($0.id, $0.value) }, uniquingKeysWith: max)
+            values[""] = sensors.cpuTemperature
+            let peak = sensors.temperatures.filter { ["CPU", "GPU"].contains($0.category) }.map(\.value).max()
+            fanControl.sample(temperatures: values, peak: peak, time: date)
         }
         next.sensors = sensors
         next.gpu = gpu

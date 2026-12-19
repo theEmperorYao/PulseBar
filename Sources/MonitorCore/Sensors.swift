@@ -21,6 +21,7 @@ public struct SensorReading: Codable, Sendable {
     /// Arithmetic average of successfully read CPU die temperature sensors; not a fabricated package value.
     public let cpuTemperature: Double?
     public let fans: [SensorValue]
+    public var fanRanges: [Int: ClosedRange<Double>]?
     public var electrical: [SensorValue] = []
     public let temperatures: [SensorValue]
     public let source: String
@@ -123,9 +124,14 @@ public final class SensorSampler {
             temperatures.append(SensorValue(id: descriptor.key, name: descriptor.name, value: value, unit: "°C", category: descriptor.category))
         }
         var fans: [SensorValue] = []
+        var ranges: [Int: ClosedRange<Double>] = [:]
         for index in 0..<fanCount {
             let key = "F\(index)Ac"
             guard let value = readNumber(key), value >= 0, value < 30_000 else { continue }
+            if let low = readNumber("F\(index)Mn"), let high = readNumber("F\(index)Mx"),
+               low >= 0, high <= 30000, low < high {
+                ranges[index] = low...high
+            }
             let name = fanCount == 2 ? (index == 0 ? "左风扇" : "右风扇") : "风扇 \(index + 1)"
             fans.append(SensorValue(id: key, name: name, value: value, unit: "rpm", category: "风扇"))
         }
@@ -141,6 +147,7 @@ public final class SensorSampler {
         }
         var reading = SensorReading(cpuTemperature: average, fans: fans, temperatures: temperatures,
                              source: "AppleSMC", status: available ? "正常" : "暂时没有可用读数")
+        reading.fanRanges = ranges
         for (key, label, unit) in [("PSTR","整机功率","W"), ("PDTR","直流输入","W"), ("PDBR","显示供电","W"),
                                    ("PPBR","电池功率","W"), ("VD0R","输入电压","V"), ("ID0R","输入电流","A")] {
             guard let value = readNumber(key), value.isFinite, abs(value) < 1000 else { continue }

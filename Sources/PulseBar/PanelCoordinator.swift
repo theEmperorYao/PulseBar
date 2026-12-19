@@ -63,9 +63,15 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
     private let controller = ProcessController()
     private var scrollPolicy = ScrollSwitchPolicy()
     private var hoverPolicy = OverviewHoverPolicy<MonitorSection>()
-    private var modalInteraction: Bool { interacting || NSApp.modalWindow != nil }
+    // Window-modal SwiftUI alerts have their own event window. AppKit only
+    // sets modalWindow for an app-modal session, not these attached sheets.
+    private var presentingSheet: Bool {
+        detail.attachedSheet != nil || overview.attachedSheet != nil
+    }
+    private var modalInteraction: Bool { interacting || presentingSheet || NSApp.modalWindow != nil }
     var showMenu: (() -> Void)?
     var showSettings: (() -> Void)?
+    var showFanSettings: (() -> Void)?
 
     init(store: MonitorStore, statusItem: NSStatusItem) {
         self.store = store; self.statusItem = statusItem
@@ -80,7 +86,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         }
         store.onVolumesChanged = { [weak self] in self?.resizeOverview() }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel, .mouseMoved]) { [weak self] event in
-            guard let self, !self.modalInteraction else { return event }
+            guard let self, !self.modalInteraction, event.window?.sheetParent == nil else { return event }
             if event.type == .mouseMoved {
                 self.trackOverviewPointer(event, inside: event.window === self.overview)
                 return event
@@ -140,14 +146,34 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
             root.addSubview(host)
             return
         }
-        let view = DetailView(store: store, fixedSection: section,
+        let view = DetailView(store: store, fixedSection: section, editFans: { [weak self] in self?.showFanSettings?() },
                               enter: { [weak self] in self?.pointer($0, overview: false) },
                               close: { [weak self] in self?.hideAll() },
                               action: { [weak self] in self?.perform($0, process: $1) })
         detailHosts[section] = install(view, in: detail)
     }
 
-    func toggle() { if overview.isVisible { hideAll() } else { showOverview() } }
+    func toggle() {
+        if overview.isVisible { hideAll() }
+        else { showOverview() }
+    }
+
+    // A direct sensor click opens a standalone panel. Only an outside click,
+    // Escape or a second click dismisses it, never a pointer leaving a slider.
+    func toggleSensors() {
+        guard !modalInteraction else { return }
+        if store.directSensors && detail.isVisible { hideAll(); return }
+        if overview.isVisible { hideAll() }
+        unloadWork?.cancel()
+        hoverWork?.cancel()
+        hideWork?.cancel()
+        store.directSensors = true
+        store.activeSection = .system
+        loadDetail(.system)
+        store.panelState = .detail
+        positionDetail()
+        detail.makeKeyAndOrderFront(nil)
+    }
 
     func resizeOverview() {
         let screen = statusItem.button?.window?.screen ?? overview.screen ?? NSScreen.main
@@ -167,6 +193,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
     }
 
     func showOverview() {
+        if store.directSensors { hideAll() }
         unloadWork?.cancel()
         unloadWork = nil
         resizeOverview()
@@ -207,10 +234,11 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
     }
 
     func hideAll() {
-        guard !interacting else { return }
+        guard !interacting, !presentingSheet else { return }
         hoverWork?.cancel(); hideWork?.cancel()
         highlight(nil)
         detail.orderOut(nil); overview.orderOut(nil)
+        store.directSensors = false
         store.panelState = .hidden
         store.hoveredVolumeID = nil
         store.isPinned = false
@@ -242,9 +270,17 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func hideUnlessPinned() { if overview.isVisible && !store.isPinned && !modalInteraction { hideAll() } }
+    func hideUnlessPinned() { if (overview.isVisible || detail.isVisible) && !store.isPinned && !modalInteraction { hideAll() } }
 
     private func positionDetail() {
+        if store.directSensors {
+            let anchor = statusItem.button?.window
+            let screen = (anchor?.screen ?? NSScreen.main!).visibleFrame
+            let center = anchor?.frame.midX ?? screen.midX
+            let x = max(screen.minX + 8, min(center - detail.frame.width / 2, screen.maxX - detail.frame.width - 8))
+            detail.setFrameOrigin(NSPoint(x: x, y: screen.maxY - detail.frame.height - 8))
+            return
+        }
         let visible = (overview.screen ?? NSScreen.main!).visibleFrame
         let right = overview.frame.maxX + 10
         let x = right + detail.frame.width <= visible.maxX - 8 ? right : max(visible.minX + 8, overview.frame.minX - detail.frame.width - 10)
@@ -330,6 +366,7 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
     }
 
     private func handleScroll(_ event: NSEvent) -> Bool {
+        if store.directSensors { return false }
         let inOverview = event.window === overview
         if inOverview && (store.overviewOverflows || !store.style.wheel) { return false }
         let inHeader = event.window === detail && detail.frame.height - event.locationInWindow.y <= 116
@@ -369,15 +406,15 @@ private final class OverviewTrackingEffect: NSVisualEffectView {
         return true
     }
 
-    private func pointer(_ inside: Bool, overview isOverview: Bool) {
+    func pointer(_ inside: Bool, overview isOverview: Bool) {
         let previous = isOverview ? overOverview : overDetail
         guard previous != inside else { return }
         if isOverview { overOverview = inside } else { overDetail = inside }
         if isOverview && !inside { highlight(nil); lastHoverPoint = nil; hoverWork?.cancel(); hoverPolicy.leave() }
         hideWork?.cancel()
-        if !inside {
+        if !inside && !modalInteraction {
             let work = DispatchWorkItem { [weak self] in
-                guard let self, self.overview.isVisible, !self.overOverview, !self.overDetail, !self.store.isPinned, !self.interacting else { return }
+                guard let self, self.overview.isVisible, !self.overOverview, !self.overDetail, !self.store.isPinned, !self.modalInteraction else { return }
                 self.detail.orderOut(nil)
                 self.store.panelState = .overview
             }

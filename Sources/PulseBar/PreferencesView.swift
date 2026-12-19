@@ -3,6 +3,10 @@ import ServiceManagement
 import MonitorCore
 import UniformTypeIdentifiers
 
+extension Notification.Name {
+    static let showFanSettings = Notification.Name("PulseBar.showFanSettings")
+}
+
 struct PreferencesView: View {
     enum Page: String, CaseIterable, Identifiable {
         case global = "通用与外观", menu = "菜单栏编辑器", modules = "总览布局"
@@ -131,6 +135,10 @@ struct PreferencesView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
+                .onReceive(NotificationCenter.default.publisher(for: .showFanSettings)) { _ in
+                    search = ""
+                    page = .system
+                }
             Divider()
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
@@ -310,6 +318,9 @@ struct PreferencesView: View {
                 Toggle("自动查询公网出口", isOn: $autoIP)
             } footer: { Text("仅在网络概览或代理页每 30 分钟查询一次。依次尝试 IPinfo、IPWho.is、ipapi.co、ipify，服务可见出口地址。网络质量检测仍需手动开始。") }
         case .system:
+            Section {
+                FanControlView(client: store.fanControl, temperatures: store.sensors.temperatures, readings: store.sensors).padding(.vertical, 6)
+            }
             Section("温度与风扇") {
                 Picker("主温度", selection: field(\.sensor)) {
                     Text("CPU 平均温度").tag("")
@@ -324,9 +335,6 @@ struct PreferencesView: View {
                     Text("华氏 °F").tag(true)
                 }.pickerStyle(.segmented)
                 choice("总览风扇", \.fanSummary, ["全部转速","最高转速","隐藏"])
-                DisclosureGroup("风扇控制与辅助服务") {
-                    FanControlView(client: store.fanControl).padding(.vertical, 6)
-                }
             }
             Section {
                 ForEach(store.sensors.temperatures) { sensor in

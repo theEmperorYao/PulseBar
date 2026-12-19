@@ -58,6 +58,14 @@ private final class FanSession: NSObject, FanControlXPC {
             return FanControlResponse(status: try self.manager.status(owner: self.id), appliedTarget: target)
         }
     }
+    func takeOver(fanIndex: Int, observedRPM: Double, rpm: Double, reply: @escaping (Data) -> Void) {
+        execute(reply: reply) {
+            guard let connection = self.connection else { throw self.denied() }
+            let target = try self.manager.setTarget(fan: fanIndex, rpm: rpm, owner: self.id,
+                uid: connection.effectiveUserIdentifier, observedRPM: observedRPM)
+            return FanControlResponse(status: try self.manager.status(owner: self.id), appliedTarget: target)
+        }
+    }
     func heartbeat(reply: @escaping (Data) -> Void) {
         execute(reply: reply) {
             self.manager.heartbeat(owner: self.id)
@@ -76,7 +84,10 @@ private final class FanSession: NSObject, FanControlXPC {
                 try self.manager.expire(consoleUID: consoleUserID())
                 reply(try operation().encoded())
             }
-            catch let error as FanControlFailure { reply(FanControlResponse(error: error).encoded()) }
+            catch let error as FanControlFailure {
+                let snapshot = try? self.manager.status(owner: self.id)
+                reply(FanControlResponse(status: snapshot, error: error).encoded())
+            }
             catch { reply(FanControlResponse(error: FanControlFailure(code: "operation", message: error.localizedDescription)).encoded()) }
         }
     }

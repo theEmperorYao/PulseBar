@@ -1,4 +1,5 @@
 import Foundation
+import FanControlBridge
 import FanControlIPC
 
 /// In-memory tests only. Never constructs SMC/root journal/service/client.
@@ -36,6 +37,10 @@ enum FanHelperSelfTests {
     }
     static func run() throws {
         var count = 0
+        for (raw, expected) in [(0.0, 0), (3, 0), (1, 1), (2, -1), (255, -1), (Double.nan, -1)] {
+            try check(pb_fc_normalize_mode(raw) == Int32(expected), "mode mapping: \(raw)")
+            count += 1
+        }
         for rpm in [0, -1, Double.nan, Double.infinity] {
             do { _ = try FanTargetPolicy.validated(fanIndex: 0, requestedRPM: rpm, minimumRPM: 1499, maximumRPM: 4296)
                 throw Failed.assertion("invalid target accepted") }
@@ -110,6 +115,34 @@ enum FanHelperSelfTests {
         _ = try switched.setTarget(fan: 1, rpm: 2400, owner: owner, uid: 501)
         try switched.expire(consoleUID: 502)
         try check(switchedHardware.automaticWrites == [1], "console-user switch restores matching lease"); count += 1
+
+        let external = Hardware()
+        let controlled = try FanLeaseManager(backend: external, journal: Journal(), now: { 0 })
+        _ = try controlled.setTarget(fan: 0, rpm: 2100, owner: owner, uid: 501)
+        external.modes[0] = .automatic
+        do {
+            _ = try controlled.setTarget(fan: 0, rpm: 2300, owner: owner, uid: 501)
+            throw Failed.assertion("reacquired automatic mode on curve update")
+        } catch is FanControlFailure { count += 1 }
+        try check(external.targets.count == 1, "external release respected"); count += 1
+
+        let preexisting = Hardware()
+        preexisting.modes = [0: .manual, 1: .manual]
+        let takeover = try FanLeaseManager(backend: preexisting, journal: Journal(), now: { 0 })
+        let offer = try takeover.status(owner: owner)
+        try check(offer.fans[0].takeoverRPM == 1500 && !offer.fans[0].canControl, "manual needs confirmation"); count += 1
+        preexisting.actualTargets[0] = 1522
+        do {
+            _ = try takeover.setTarget(fan: 0, rpm: 2321, owner: owner, uid: 501, observedRPM: 1500)
+            throw Failed.assertion("stale confirmation accepted")
+        } catch is FanControlFailure { count += 1 }
+        _ = try takeover.setTarget(fan: 0, rpm: 2321, owner: owner, uid: 501, observedRPM: 1522)
+        do {
+            _ = try takeover.setTarget(fan: 0, rpm: 2500, owner: other, uid: 501, observedRPM: 2321)
+            throw Failed.assertion("another session stole lease")
+        } catch is FanControlFailure { count += 1 }
+        try takeover.disconnect(owner: owner)
+        try check(preexisting.targets.count == 1 && preexisting.automaticWrites == [0] && preexisting.modes[1] == .manual, "isolated takeover and release"); count += 1
 
         var order = FanReplyOrderingGate()
         let oldStatus = order.issue(control: false)

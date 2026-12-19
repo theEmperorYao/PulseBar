@@ -54,6 +54,7 @@ final class SamplingWorker: @unchecked Sendable {
     private var processSampler = ProcessSampler()
     private let sensorSampler = SensorSampler()
     private let gpuSampler = GPUSampler()
+    var controllingFans = false
     private var sensors = SensorReading.empty
     private var gpu = GPUReading.empty
 
@@ -64,6 +65,7 @@ final class SamplingWorker: @unchecked Sendable {
 
     struct Frame {
         let value: SystemSnapshot
+        let sensorDate: Date?
         let sensors: SensorReading
         let gpu: GPUReading
         let history: HistoryFrame
@@ -85,7 +87,8 @@ final class SamplingWorker: @unchecked Sendable {
                                    networkVisible: policy.panel == .detail && policy.section == .network,
                                    diskVisible: policy.panel == .detail && policy.section == .disk)
         onBattery = value.battery?.onACPower == false
-        if plan.sensors { sensors = sensorSampler.sample() }
+        let sensorDate = plan.sensors || controllingFans ? Date() : nil
+        if sensorDate != nil { sensors = sensorSampler.sample() }
         if plan.hardware { gpu = gpuSampler.sample() }
         let history = archive?.sample(value, sensors: sensors, gpu: gpu) ?? HistoryFrame()
         let visible = policy.panel != .hidden || policy.settingsVisible
@@ -101,7 +104,7 @@ final class SamplingWorker: @unchecked Sendable {
                 recorder.prepare(now: time)
             }
         }
-        return Frame(value: value, sensors: sensors, gpu: gpu, history: history,
+        return Frame(value: value, sensorDate: sensorDate, sensors: sensors, gpu: gpu, history: history,
                      processes: batch, feed: recorder?.feed ?? DeveloperFeed())
     }
 

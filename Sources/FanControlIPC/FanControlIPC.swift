@@ -14,6 +14,7 @@ public enum FanControlConfiguration {
     func getStatus(reply: @escaping (Data) -> Void)
     func setAutomatic(fanIndex: Int, reply: @escaping (Data) -> Void)
     func setTargetRPM(fanIndex: Int, rpm: Double, reply: @escaping (Data) -> Void)
+    func takeOver(fanIndex: Int, observedRPM: Double, rpm: Double, reply: @escaping (Data) -> Void)
     func heartbeat(reply: @escaping (Data) -> Void)
 }
 
@@ -30,9 +31,11 @@ public struct FanControlCapability: Codable, Identifiable, Sendable {
     public let mode: FanOperatingMode
     public let targetRPM: Double?
     public let canControl: Bool
+    public let takeoverRPM: Double?
     public let unavailableReason: String?
     public init(id: Int, name: String, currentRPM: Double, minimumRPM: Double, maximumRPM: Double,
-                mode: FanOperatingMode, targetRPM: Double?, canControl: Bool, unavailableReason: String?) {
+                mode: FanOperatingMode, targetRPM: Double?, canControl: Bool, unavailableReason: String?, takeoverRPM: Double? = nil) {
+        self.takeoverRPM = takeoverRPM
         self.id = id; self.name = name; self.currentRPM = currentRPM
         self.minimumRPM = minimumRPM; self.maximumRPM = maximumRPM
         self.mode = mode; self.targetRPM = targetRPM; self.canControl = canControl

@@ -22,7 +22,7 @@ let package = Package(
         .executableTarget(name: "PulseBarFanHelper", dependencies: ["FanControlIPC", "FanControlBridge"], linkerSettings: [.linkedFramework("Security"), .linkedFramework("SystemConfiguration")]),
         .executableTarget(name: "PulseBar", dependencies: ["SystemBridge", "MonitorCore", "FanControlIPC"], linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("SwiftUI")]),
         .testTarget(name: "MonitorCoreTests", dependencies: ["MonitorCore"]),
-        .testTarget(name: "PulseBarUITests", dependencies: ["PulseBar"])
+        .testTarget(name: "PulseBarUITests", dependencies: ["PulseBar", "FanControlIPC"])
     ],
     swiftLanguageModes: [.v5]
 )

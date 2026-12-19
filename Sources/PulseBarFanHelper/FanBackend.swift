@@ -37,14 +37,28 @@ final class SMCFanBackend: FanHardwareBackend {
     func automatic(fan: Int) throws {
         guard fan >= 0, fan < 10 else { throw FanControlFailure(code: "fan_index", message: "风扇编号无效。") }
         let status = pb_fc_set_automatic(handle, Int32(fan))
-        guard status == 0 else { throw Self.failure(status) }
+        guard status == 0 else { throw operationFailure(status, fan: fan) }
     }
     func target(fan: Int, rpm: Double) throws -> Double {
         guard fan >= 0, fan < 10 else { throw FanControlFailure(code: "fan_index", message: "风扇编号无效。") }
         var effective: Double = 0
         let status = pb_fc_set_target(handle, Int32(fan), rpm, &effective)
-        guard status == 0 else { throw Self.failure(status) }
+        guard status == 0 else { throw operationFailure(status, fan: fan) }
         return effective
+    }
+    private func operationFailure(_ status: Int32, fan: Int) -> FanControlFailure {
+        let report = pb_fc_last_report(handle)
+        guard report.step > 0 else { return Self.failure(status) }
+        let key = "F\(fan)" + (report.step <= 2 ? "Md" : "Tg")
+        let unit = report.step <= 2 ? "" : " RPM"
+        if report.mismatch != 0 {
+            return FanControlFailure(code: "readback_\(key)",
+                message: String(format: "%@ 读回不一致，要求 %.0f%@，实际读回 %.0f%@。", key, report.requested, unit, report.observed, unit))
+        }
+        let action = report.step % 2 == 1 ? "写入" : "读取"
+        let detail = UInt32(bitPattern: status) == 0xe00002e2 ? "系统拒绝" : "操作失败，"
+        return FanControlFailure(code: "smc_\(key)_\(report.step)",
+            message: String(format: "%@%@ %@（0x%08x）。", detail, action, key, status))
     }
     private static func failure(_ status: Int32) -> FanControlFailure {
         FanControlFailure(code: "smc_\(UInt32(bitPattern: status))",

@@ -24,19 +24,32 @@ final class FanLeaseManager {
         let fans = capabilities.map { fan -> FanControlCapability in
             let otherOwner = leases[fan.id].map { $0.owner != owner } ?? false
             let foreignManual = fan.mode == .manual && expected[fan.id] == nil
+            let offer = foreignManual && fan.canControl && leases[fan.id] == nil && !recovery.contains(fan.id)
             let blocked = otherOwner || foreignManual || recovery.contains(fan.id)
             return FanControlCapability(id: fan.id, name: fan.name, currentRPM: fan.currentRPM,
                 minimumRPM: fan.minimumRPM, maximumRPM: fan.maximumRPM, mode: fan.mode,
                 targetRPM: fan.targetRPM, canControl: fan.canControl && !blocked,
-                unavailableReason: otherOwner ? "该风扇正由另一个连接控制。" : foreignManual ? "该风扇已被其他工具接管。" : recovery.contains(fan.id) ? "正在恢复自动模式。" : fan.unavailableReason)
+                unavailableReason: otherOwner ? "该风扇正由另一个连接控制。" : foreignManual ? "检测到已有手动目标。请先停用其他调速工具，再确认接管。" : recovery.contains(fan.id) ? "正在恢复自动模式。" : fan.unavailableReason,
+                takeoverRPM: offer ? fan.targetRPM : nil)
         }
         let remaining = leases.values.filter { $0.owner == owner }.map { max(0, $0.expiry - now()) }.min()
-        return FanControlStatus(fans: fans, helperVersion: "0.1.0", leaseRemainingSeconds: remaining)
+        return FanControlStatus(fans: fans, helperVersion: "0.2.4", leaseRemainingSeconds: remaining)
     }
 
-    func setTarget(fan: Int, rpm: Double, owner: UUID, uid: UInt32) throws -> FanAppliedTarget {
-        guard let capability = try status(owner: owner).fans.first(where: { $0.id == fan }), capability.canControl else {
+    func setTarget(fan: Int, rpm: Double, owner: UUID, uid: UInt32, observedRPM: Double? = nil) throws -> FanAppliedTarget {
+        let previouslyOwned = leases[fan]?.owner == owner
+        guard let capability = try status(owner: owner).fans.first(where: { $0.id == fan }),
+              !previouslyOwned || leases[fan]?.owner == owner else {
             throw FanControlFailure(code: "unavailable_fan", message: "该风扇当前不能由本连接控制。")
+        }
+        if let observedRPM {
+            guard observedRPM.isFinite, observedRPM >= 0, observedRPM <= 30000,
+                  capability.takeoverRPM == observedRPM, leases[fan] == nil,
+                  expected[fan] == nil, !recovery.contains(fan) else {
+                throw FanControlFailure(code: "changed", message: "原有转速或控制权已变化，请刷新后重试。")
+            }
+        } else if !capability.canControl {
+            throw FanControlFailure(code: "blocked", message: "该风扇需要单独确认接管。")
         }
         let target = try FanTargetPolicy.validated(fanIndex: fan, requestedRPM: rpm,
             minimumRPM: capability.minimumRPM, maximumRPM: capability.maximumRPM)

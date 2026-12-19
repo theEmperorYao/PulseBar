@@ -5,6 +5,7 @@ import MonitorCore
 struct DetailView: View {
     @ObservedObject var store: MonitorStore
     var fixedSection: MonitorSection? = nil
+    var editFans: () -> Void = {}
     private var section: MonitorSection { fixedSection ?? store.activeSection }
     var enter: (Bool) -> Void
     var close: () -> Void
@@ -68,7 +69,7 @@ struct DetailView: View {
             }
             HStack(spacing: 5) {
                 Circle().fill(.green).frame(width: 4, height: 4)
-                Text(store.isPinned ? "已固定 · 悬停仍可切换模块" : "悬停查看 · 点击图钉固定")
+                Text(store.directSensors ? (store.isPinned ? "已固定" : "点击窗口外关闭") : (store.isPinned ? "已固定 · 悬停仍可切换模块" : "悬停查看 · 点击图钉固定"))
                 Spacer()
                 Text(section == .developer ? "按需采集" : "\(store.display.seconds) 秒刷新")
             }.font(.system(size: 9)).foregroundStyle(.tertiary).padding(.horizontal, 14).padding(.vertical, 8)
@@ -161,28 +162,13 @@ struct DetailView: View {
 
     private var sensors: some View {
         LazyVStack(alignment: .leading, spacing: 15) {
+            SensorFanControls(client: store.fanControl, readings: store.sensors, edit: editFans)
+            SectionRule()
             HStack {
                 StatPair(label: "CPU 传感器均值", value: store.sensors.cpuTemperature.map(store.style.temperature) ?? "—", color: .orange)
                 StatPair(label: "系统热状态", value: Format.thermal)
             }
             HistoryChart(store: store, choices: sensorCharts, color: .orange)
-            SectionRule()
-            DetailLabel(text: "风扇", trailing: "\(store.sensors.fans.count) 个")
-            if store.sensors.fans.isEmpty {
-                Text("未检测到可读取的风扇").font(.system(size: 11)).foregroundStyle(.secondary)
-            } else {
-                ForEach(store.sensors.fans) { fan in
-                    HStack {
-                        Image(systemName: "fan").foregroundStyle(.secondary)
-                        Text(fan.name)
-                        if fan.value == 0 { Text("停转").font(.system(size: 9)).foregroundStyle(.secondary) }
-                        Spacer()
-                        Text(String(format: "%.0f rpm", fan.value)).monospacedDigit().fontWeight(.medium)
-                    }.font(.system(size: 13)).padding(.vertical, 5)
-                }
-            }
-            SectionRule()
-            FanControlView(client: store.fanControl, visible: store.panelState == .detail && store.activeSection == .system)
             if let snapshot = store.snapshot {
                 ChipPowerView(metrics: snapshot.chip, electrical: store.sensors.electrical)
             }

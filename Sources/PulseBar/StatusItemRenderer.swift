@@ -192,7 +192,18 @@ import AppKit
 extension StatusItemRenderer {
     private static var widgetBackings: [Bool: (widgets: [MenuWidget], spacing: Int, image: NSImage)] = [:]
 
-    static func render(store: MonitorStore, appearance: NSAppearance, selected: Bool, heavyPower: Bool = false) -> NSImage {
+    // Report the actual drawn positions, including conditional and repeated widgets.
+    static func sensorRanges(_ widgets: [MenuWidget], spacing: Int) -> [Range<CGFloat>] {
+        var x: CGFloat = 0
+        return widgets.compactMap { widget in
+            let end = x + CGFloat(widget.preferredWidth)
+            defer { x = end + CGFloat(spacing) }
+            return widget.metric.section == .system ? x..<end : nil
+        }
+    }
+
+    static func render(store: MonitorStore, appearance: NSAppearance, selected: Bool, heavyPower: Bool = false,
+                       sensors: (([Range<CGFloat>]) -> Void)? = nil) -> NSImage {
         let dark = selected || appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let ink = dark ? NSColor.white : NSColor.black.withAlphaComponent(0.86)
         let options = store.style.menuBar
@@ -204,6 +215,9 @@ extension StatusItemRenderer {
             let disk = store.displayedDisk
             let speeds = store.overviewSpeeds
             if !store.display.menu.contains(.network) || (speeds.up != nil && speeds.down != nil) {
+                sensors?(Layout(items: store.display.menu).slots.compactMap {
+                    $0.item == .system ? $0.x..<($0.x + $0.width) : nil
+                })
                 return image(cores: s.cpu.cores.map(\.usage), usage: s.cpu.usage,
                              memoryFraction: s.memory.total > 0 ? Double(s.memory.used) / Double(s.memory.total) : nil,
                              diskAvailable: disk.total > 0 ? disk.available : nil,
@@ -217,6 +231,7 @@ extension StatusItemRenderer {
         let items = options.active(store.display.menu).map { MenuReading($0, store: store) }.filter {
             $0.widget.visible(value: $0.value, ac: store.snapshot?.battery?.onACPower)
         }
+        sensors?(sensorRanges(items.map(\.widget), spacing: options.spacing))
         if items.isEmpty {
             let fallback = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "PulseBar") ?? NSImage(size: NSSize(width: 22, height: 22))
             return fallback

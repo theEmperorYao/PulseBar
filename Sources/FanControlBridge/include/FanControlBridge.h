@@ -12,6 +12,13 @@ typedef struct {
     int32_t supports_control;
 } PBFCFan;
 
+typedef struct {
+    int32_t step; /* 1 mode write, 2 mode verification, 3 target write, 4 target verification */
+    int32_t mismatch;
+    double requested, observed;
+} PBFCReport;
+PBFCReport pb_fc_last_report(PBFCConnection *connection);
+int32_t pb_fc_normalize_mode(double raw);
 PBFCConnection *pb_fc_open(int32_t *status);
 void pb_fc_close(PBFCConnection *connection);
 int32_t pb_fc_fan_count(PBFCConnection *connection, int32_t *count);

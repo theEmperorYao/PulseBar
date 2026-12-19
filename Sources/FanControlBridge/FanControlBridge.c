@@ -27,6 +27,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <string.h>
 
 typedef struct { uint8_t major, minor, build, reserved; uint16_t release; } Version;
@@ -39,7 +40,8 @@ typedef struct {
 _Static_assert(sizeof(Message) == 80, "AppleSMC message size");
 _Static_assert(offsetof(Message, result) == 40, "AppleSMC result offset");
 _Static_assert(offsetof(Message, bytes) == 48, "AppleSMC payload offset");
-struct PBFCConnection { io_connect_t port; };
+struct PBFCConnection { io_connect_t port; PBFCReport report; };
+PBFCReport pb_fc_last_report(PBFCConnection *c) { return c ? c->report : (PBFCReport){0}; }
 static uint32_t code(const char key[4]) {
     return (uint32_t)(uint8_t)key[0] << 24 | (uint32_t)(uint8_t)key[1] << 16
         | (uint32_t)(uint8_t)key[2] << 8 | (uint32_t)(uint8_t)key[3];
@@ -79,7 +81,13 @@ static int32_t number(PBFCConnection *c, const char *key, double *value) {
 static int32_t write_bytes(PBFCConnection *c, const char *key, Info info, const uint8_t *bytes) {
     Message in = {0}, out = {0}; in.key = code(key); in.info.size = info.size;
     in.command = 6; memcpy(in.bytes, bytes, info.size);
-    return call(c, &in, &out);
+    // Retry only transient IOKit failures. Never retry a permission denial.
+    for (int i = 0; ; i++) {
+        out = (Message){0};
+        int32_t result = call(c, &in, &out);
+        if (i == 2 || (result != kIOReturnBusy && result != kIOReturnNotReady)) return result;
+        usleep(50000);
+    }
 }
 static int32_t fan_key(PBFCConnection *c, int32_t index, const char *suffix, char key[5]) {
     int32_t count = 0; int32_t error = pb_fc_fan_count(c, &count);
@@ -87,13 +95,33 @@ static int32_t fan_key(PBFCConnection *c, int32_t index, const char *suffix, cha
     if (index < 0 || index >= count || index > 9) return kIOReturnBadArgument;
     snprintf(key, 5, "F%d%s", index, suffix); return 0;
 }
+// Stats FanMode.auto3 (pinned above). Normalize reads only, never send 3.
+int32_t pb_fc_normalize_mode(double raw) {
+    if (raw == 0 || raw == 3) return 0;
+    return raw == 1 ? 1 : -1;
+}
+// SMC target readback can lag the write. Poll the target, never the tachometer.
+// This bounded wait runs on the helper's serial queue, not the UI thread.
+static int32_t verify_value(PBFCConnection *c, const char *key, double expected, int mode) {
+    c->report = (PBFCReport){ .step = mode ? 2 : 4, .requested = expected };
+    for (int i = 0; i < 9; i++) {
+        if (i) usleep(50000);
+        int32_t error = number(c, key, &c->report.observed);
+        if (error) return error;
+        if (mode ? pb_fc_normalize_mode(c->report.observed) == expected :
+                   fabs(c->report.observed - expected) <= 1) return 0;
+    }
+    c->report.mismatch = 1;
+    return kIOReturnError;
+}
 static int32_t write_mode(PBFCConnection *c, int32_t index, uint8_t mode) {
     char key[5]; int32_t error = fan_key(c, index, "Md", key); if (error) return error;
     Info info; error = metadata(c, key, &info); if (error) return error;
     if (info.type != code("ui8 ") || info.size != 1 || mode > 1) return kIOReturnUnsupported;
-    uint8_t bytes[32] = {mode}; error = write_bytes(c, key, info, bytes); if (error) return error;
-    double actual = -1; error = number(c, key, &actual);
-    return error ? error : (actual == mode ? 0 : kIOReturnNotPermitted);
+    c->report = (PBFCReport){ .step = 1, .requested = mode };
+    uint8_t bytes[32] = {mode};
+    error = write_bytes(c, key, info, bytes);
+    return error ? error : verify_value(c, key, mode, 1);
 }
 PBFCConnection *pb_fc_open(int32_t *status) {
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"));
@@ -121,7 +149,7 @@ int32_t pb_fc_read_fan(PBFCConnection *c, int32_t index, PBFCFan *fan) {
     snprintf(key, 5, "F%dMx", index); if (number(c, key, &fan->maximum_rpm)) return 0;
     snprintf(key, 5, "F%dMd", index); Info mode_info;
     double mode = -1; if (metadata(c, key, &mode_info) || mode_info.type != code("ui8 ") || mode_info.size != 1 || number(c, key, &mode)) return 0;
-    if (mode == 0 || mode == 1) fan->mode = (int32_t)mode;
+    fan->mode = pb_fc_normalize_mode(mode);
     snprintf(key, 5, "F%dTg", index); Info target_info;
     if (metadata(c, key, &target_info) || !((target_info.type == code("flt ") && target_info.size == 4) || (target_info.type == code("fpe2") && target_info.size == 2)) || number(c, key, &fan->target_rpm)) return 0;
     fan->supports_control = fan->mode >= 0 && fan->minimum_rpm >= 0 && fan->maximum_rpm > 0
@@ -129,13 +157,15 @@ int32_t pb_fc_read_fan(PBFCConnection *c, int32_t index, PBFCFan *fan) {
     return 0;
 }
 int32_t pb_fc_set_automatic(PBFCConnection *c, int32_t index) {
+    if (c) c->report = (PBFCReport){0};
     char key[5]; int32_t error = fan_key(c, index, "Md", key); if (error) return error;
     double mode = -1; error = number(c, key, &mode); if (error) return error;
-    if (mode == 0) return 0; /* No needless write. */
+    if (pb_fc_normalize_mode(mode) == 0) return 0; /* No needless write. */
     if (mode != 1) return kIOReturnUnsupported;
     return write_mode(c, index, 0);
 }
 int32_t pb_fc_set_target(PBFCConnection *c, int32_t index, double requested, double *effective) {
+    if (c) c->report = (PBFCReport){0};
     if (!isfinite(requested) || requested <= 0 || !effective) return kIOReturnBadArgument;
     PBFCFan fan; int32_t error = pb_fc_read_fan(c, index, &fan); if (error) return error;
     if (!fan.supports_control) return kIOReturnUnsupported;
@@ -150,13 +180,15 @@ int32_t pb_fc_set_target(PBFCConnection *c, int32_t index, double requested, dou
     /* Per-fan mode first, then target, as in pinned Stats. No Ftst / FS! global writes. */
     /* The persisted lease manager owns recovery and must verify the expected
        mode/target before restoring; never reset a potentially foreign owner here. */
-    error = write_mode(c, index, 1); if (error) return error;
-    error = write_bytes(c, key, info, bytes);
-    if (!error) {
-        double actual = 0; error = number(c, key, &actual);
-        if (!error && fabs(actual - target) > 1) error = kIOReturnNotPermitted;
-        if (!error) *effective = actual;
+    if (fan.mode != 1) {
+        error = write_mode(c, index, 1);
+        if (error) return error;
     }
+    c->report = (PBFCReport){ .step = 3, .requested = target };
+    error = write_bytes(c, key, info, bytes);
+    if (error) return error;
+    error = verify_value(c, key, target, 0);
+    if (!error) *effective = c->report.observed;
     return error;
 }
 double pb_fc_continuous_seconds(void) {
